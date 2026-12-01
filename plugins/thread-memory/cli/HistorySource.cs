@@ -111,7 +111,7 @@ internal sealed class HistoryLineReader : IDisposable
 internal static class HistoryWire
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = 1_000 };
+    private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = RolloutHeader.MaxDepth };
 
     internal static JsonElement Parse(ReadOnlySpan<byte> raw)
     {
@@ -310,7 +310,6 @@ internal static class HistoryWire
 
 internal sealed class HistorySource
 {
-    private const int MaxHeaderBytes = 32 * 1024 * 1024;
     private static readonly HashSet<string> TurnStart = ["task_started", "turn_started"];
     private static readonly HashSet<string> TurnEnd = ["task_complete", "turn_complete", "turn_aborted"];
     private readonly CliOptions options;
@@ -432,10 +431,9 @@ internal sealed class HistorySource
 
     private static JsonElement ReadHeader(string path, HistoryLineReader lines)
     {
-        var raw = ReadLine(lines, path, MaxHeaderBytes + 3L);
-        int terminator = raw.Span.EndsWith("\r\n"u8) ? 2 : raw.Span.EndsWith("\n"u8) ? 1 : 0;
-        if (raw.Length - terminator > MaxHeaderBytes)
-            throw new RolloutReadException($"session_meta is larger than {MaxHeaderBytes} bytes", path, 1);
+        var raw = ReadLine(lines, path, RolloutHeader.MaxReadBytes);
+        if (RolloutHeader.ExceedsRecordLimit(raw.Span))
+            throw new RolloutReadException($"session_meta is larger than {RolloutHeader.MaxRecordBytes} bytes", path, 1);
         if (!TryParse(raw, out var row, out string reason))
             throw new RolloutReadException($"invalid session_meta JSON ({reason})", path, 1);
         if (!HistoryWire.ValidEnvelope(row) || row.Text("type") != "session_meta")

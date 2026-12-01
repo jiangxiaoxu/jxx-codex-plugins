@@ -37,11 +37,11 @@
     header { margin-bottom: 14px; }
     main > header { column-gap: 16px; }
     dialog > header { justify-content: space-between; }
-    h1, h2, p { margin: 0; }
+    h1, h2, h3, p { margin: 0; }
     h1 { font-size: 1.42rem; letter-spacing: -.023em; }
     #plugin-version { margin-inline-start: 5px; font-weight: 500; letter-spacing: normal; white-space: nowrap; }
     h2 { font-size: 1.05rem; }
-    button, input, select {
+    button, input, select, textarea {
       border: 1px solid var(--outline);
       border-radius: 7px;
       padding: 7px 11px;
@@ -53,7 +53,7 @@
     input::placeholder { color: var(--muted); }
     button, select, summary { cursor: var(--cursor-interaction, pointer); }
     button:enabled:not([aria-disabled="true"]):hover, summary:hover { background: var(--hover); }
-    :is(button, input, select, summary, #notes-heading, #detail-heading, #reader-body, #missing-threads):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+    :is(button, input, select, textarea, summary, #notes-heading, #detail-heading, #reader-body, #missing-threads):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
     :is(button, select):disabled { opacity: .5; cursor: default; }
     .danger { color: var(--danger); }
     button.danger:enabled:hover { background: color-mix(in srgb, var(--danger-tone) 11%, transparent); }
@@ -82,7 +82,7 @@
     .directory-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
     .directory-filters { display: flex; flex-wrap: wrap; gap: 8px; }
     .directory-filters select { flex: 1 1 auto; min-width: 0; padding: 6px 8px; font-size: 12px; max-width: 100%; }
-    :is(#search, #subagent-search) { min-width: 0; width: 100%; }
+    :is(#search, #topic-search, #subagent-search) { min-width: 0; width: 100%; }
     .thread-list {
       flex: 1;
       min-height: 0;
@@ -96,6 +96,10 @@
     }
     .thread-list li + li { margin-top: 3px; }
     .pinned-note { flex: none; padding-bottom: 0; }
+    .note-group-tools { flex: none; display: grid; gap: 7px; padding: 9px 12px 4px; }
+    .note-group-tools h3 { font-size: 13px; }
+    #topic-threads { flex: 0 1 auto; max-height: min(28dvh, 248px); }
+    #topic-threads .preview { -webkit-line-clamp: 2; overflow-wrap: anywhere; }
     .thread-list button {
       display: grid;
       width: 100%;
@@ -146,6 +150,7 @@
     .reader-actions button { padding: 6px 9px; font-size: 13px; white-space: nowrap; }
     .reader-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
     #detail-heading { font-size: 1.13rem; line-height: 1.38; overflow-wrap: anywhere; }
+    #note-description { overflow-wrap: anywhere; }
     #notes-heading { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #include-inherited-control { display: flex; align-items: center; gap: 7px; }
     #include-inherited { margin: 0; accent-color: var(--focus-ring); }
@@ -279,7 +284,7 @@
 <body>
   <main data-view="directory">
     <header>
-      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.81</span></h1>
+      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.82</span></h1>
       <div class="actions">
         <button id="retry-connection" type="button" hidden>Retry connection</button>
         <button id="refresh" type="button" title="Refresh the directory and selected note" disabled>Refresh</button>
@@ -295,7 +300,7 @@
             <h2 id="threads-heading">Main threads</h2>
             <p id="results-count" class="meta" role="status"></p>
           </div>
-          <input id="search" type="search" maxlength="200" aria-label="Search main threads" placeholder="Search title or thread ID" disabled>
+          <input id="search" type="search" maxlength="200" aria-label="Search main threads" title="Enter a full thread ID to find a thread without saved notes" placeholder="Search title or thread ID" disabled>
           <div class="directory-filters">
             <select id="archive-status" aria-label="Filter by archive status" disabled>
               <option value="all">All</option>
@@ -319,17 +324,28 @@
         <div class="directory-tools">
           <button id="back-to-threads" type="button">Back to main threads</button>
           <h2 id="notes-heading" tabindex="-1"></h2>
-          <p id="subagent-count" class="meta" role="status"></p>
+        </div>
+        <ul class="thread-list pinned-note">
+          <li><button id="root-note" type="button" aria-current="true"><span class="label">/root</span><span class="meta">Main note</span></button></li>
+        </ul>
+        <div class="note-group-tools">
+          <h3 id="topics-heading">Topic notes</h3>
+          <input id="topic-search" type="search" maxlength="200" aria-label="Search topic notes" placeholder="Search ID or description" hidden>
+          <p id="topic-status" class="status" role="status"></p>
+        </div>
+        <ul id="topic-threads" class="thread-list" aria-labelledby="topics-heading" hidden></ul>
+        <div class="note-group-tools">
+          <div class="directory-heading">
+            <h3 id="subagents-heading">Subagent notes</h3>
+            <p id="subagent-count" class="meta" role="status"></p>
+          </div>
           <input id="subagent-search" type="search" maxlength="200" aria-label="Search subagent notes" placeholder="Search agent path or thread ID">
           <label id="include-inherited-control" class="meta" title="Show notes saved by subagents of the source thread when this thread was forked." hidden>
             <input id="include-inherited" type="checkbox">Include inherited subagent notes
           </label>
           <p id="subagent-status" class="status error" role="status" hidden></p>
         </div>
-        <ul class="thread-list pinned-note">
-          <li><button id="root-note" type="button" aria-current="true"><span class="label">/root</span></button></li>
-        </ul>
-        <ul id="subagent-threads" class="thread-list"></ul>
+        <ul id="subagent-threads" class="thread-list" aria-labelledby="subagents-heading"></ul>
         <footer id="subagent-pagination" hidden>
           <button id="subagent-previous" type="button" aria-label="Previous subagent page" disabled>Previous</button>
           <span id="subagent-page" class="meta"></span>
@@ -346,6 +362,7 @@
                 <span id="note-archived" class="meta archive-label" hidden>Archived</span>
                 <span id="note-inherited" class="meta archive-label" hidden>Inherited</span>
               </div>
+              <p id="note-description" class="meta" hidden></p>
               <div class="note-meta meta">
                 <time id="note-date" hidden></time>
                 <time id="note-last-read" hidden></time>
@@ -384,7 +401,7 @@
     </header>
     <section class="management-section" aria-labelledby="cleanup-label">
       <h2 id="cleanup-label">Deleted threads</h2>
-      <p class="meta">Remove saved data for deleted threads and their subagents. Archived threads are kept.</p>
+      <p class="meta">Clear notes and search entries for deleted threads and their subagents. Archived threads are kept.</p>
       <p id="cleanup-status" class="status" role="status"></p>
       <div class="actions">
         <button id="check-cleanup" type="button" disabled>Find data for deleted threads</button>
@@ -436,9 +453,14 @@
     let refreshing = false;
     let activeMain = null;
     let activeThread = null;
+    let activeTopic = null;
     let noteRequest = 0;
     let noteLoading = false;
+    let loadedNote = "";
     let noteTimeTimer;
+    let topicRequest = 0;
+    let topicLoading = false;
+    let topics;
     let childPage = 1;
     let childTotalPages = 1;
     let childLoading = false;
@@ -508,7 +530,10 @@
     async function callTool(name, args, deadline) {
       const result = await request("tools/call", {name, arguments: args}, deadline);
       if (result?.isError) {
-        throw new Error(result.content?.find((item) => item.type === "text")?.text || "The request failed.");
+        const error = new Error(result.structuredContent?.message ||
+          result.content?.find((item) => item.type === "text")?.text || "The request failed.");
+        error.code = result.structuredContent?.code;
+        throw error;
       }
       if (!result?.structuredContent) throw new Error("No thread memory data was returned.");
       return result.structuredContent;
@@ -523,7 +548,7 @@
       byId("retry-connection").hidden = !connectionFailed || connected;
       byId("retry-connection").disabled = connecting;
       byId("refresh").disabled = !connected;
-      byId("refresh").setAttribute("aria-disabled", String(busy || listLoading || childLoading || noteLoading || refreshing));
+      byId("refresh").setAttribute("aria-disabled", String(busy || listLoading || childLoading || topicLoading || noteLoading || refreshing));
       byId("manage").disabled = !connected;
       byId("check-cleanup").disabled = !connected || busy;
       byId("cleanup-page-status").hidden = managementDialog.open;
@@ -544,6 +569,7 @@
       byId("subagent-next").disabled = childPage >= childTotalPages;
       byId("subagent-previous").setAttribute("aria-disabled", String(childLoading || childStale || childRefreshNeeded || childPage === 1));
       byId("subagent-next").setAttribute("aria-disabled", String(childLoading || childStale || childRefreshNeeded || childPage >= childTotalPages));
+      byId("topic-threads").setAttribute("aria-busy", String(topicLoading));
       byId("note").setAttribute("aria-busy", String(noteLoading));
       flushCleanupRefresh();
     }
@@ -669,7 +695,7 @@
       byId("page").textContent = "Page " + page + " of " + totalPages;
       const threads = byId("threads");
       const nextRows = JSON.stringify([rows, filtered, sortBy, indexAvailable]);
-      if (nextRows === renderedRows && preservePosition) return;
+      if (nextRows === renderedRows?.key && preservePosition) return;
       const focusedId = threads.contains(document.activeElement) ? document.activeElement.dataset.thread : null;
       const directoryHidden = compactLayout.matches && main.dataset.view === "note";
       const scroll = preservePosition ? (directoryHidden ? directoryScrollTop : threads.scrollTop) : 0;
@@ -678,7 +704,7 @@
         empty: !indexAvailable ? "No main threads could be confirmed."
           : filtered ? "No matching main threads." : "No thread notes saved yet.",
       }));
-      renderedRows = nextRows;
+      renderedRows = {key: nextRows, hasNotes: rows.some((row) => row.latest_at)};
       directoryScrollTop = scroll;
       threads.scrollTop = scroll;
       if (focusedId) {
@@ -688,7 +714,7 @@
     }
 
     function updateThreadHeading(row) {
-      byId("detail-heading").textContent = row.thread_id === activeMain.thread_id ? "/root" : threadTitle(row);
+      byId("detail-heading").textContent = activeTopic || (row.thread_id === activeMain.thread_id ? "/root" : threadTitle(row));
       byId("detail-key").textContent = row.thread_id;
       byId("note-archived").hidden = !row.archived;
       byId("note-inherited").hidden = !row.inherited;
@@ -715,6 +741,7 @@
       }
       if (!sameMain) {
         resetChildren();
+        resetTopics();
         activeThread = null;
         ++noteRequest;
         noteLoading = false;
@@ -725,23 +752,28 @@
       showNote(row);
       if (compactLayout.matches) byId("notes-heading").focus({preventScroll: true});
       if ((renderedChildren === undefined || childRefreshNeeded) && !childLoading) void loadChildren(childPage);
+      if (topics === undefined && !topicLoading) void loadTopics();
     }
 
-    function showNote(row, moveFocus = false) {
-      const sameThread = activeThread?.thread_id === row.thread_id &&
-        Boolean(activeThread.inherited) === Boolean(row.inherited);
+    function showNote(row, moveFocus = false, topicId = null) {
+      const sameNote = activeThread?.thread_id === row.thread_id &&
+        Boolean(activeThread.inherited) === Boolean(row.inherited) && activeTopic === topicId;
       activeThread = row;
+      activeTopic = topicId;
       updateThreadHeading(row);
-      byId("root-note").setAttribute("aria-current", String(row.thread_id === activeMain.thread_id));
+      byId("root-note").setAttribute("aria-current", String(!topicId && row.thread_id === activeMain.thread_id));
+      for (const button of byId("topic-threads").querySelectorAll("button")) {
+        button.setAttribute("aria-current", String(button.dataset.note === topicId));
+      }
       for (const button of byId("subagent-threads").querySelectorAll("button")) {
         button.setAttribute("aria-current", String(button.dataset.thread === row.thread_id));
       }
       byId("reader-empty").hidden = true;
       byId("reader-header").hidden = false;
       byId("reader-body").hidden = false;
-      if (!sameThread) byId("thread-id").hidePopover();
+      if (!sameNote) byId("thread-id").hidePopover();
       if (moveFocus) byId("detail-heading").focus();
-      loadNote(sameThread);
+      void loadNote(sameNote);
     }
 
     function openChild(row) {
@@ -783,8 +815,10 @@
         byId("note-directory").contains(document.activeElement);
       activeMain = null;
       activeThread = null;
+      activeTopic = null;
       ++noteRequest;
       noteLoading = false;
+      resetTopics();
       resetChildren();
       byId("threads").querySelector('[aria-current="true"]')?.setAttribute("aria-current", "false");
       main.dataset.view = "directory";
@@ -805,8 +839,6 @@
       byId("note-feedback").hidden = !message;
     }
 
-    let loadedNote = "";
-
     function renderNote(summary, html) {
       const note = byId("note");
       if (typeof html === "string") {
@@ -826,15 +858,37 @@
       byId("copy-status").textContent = "";
     }
 
+    function applyNote(result) {
+      const markdown = result.markdown ?? result.summary ?? "";
+      const noteBody = result.body ?? markdown;
+      if (markdown !== loadedNote) {
+        const body = byId("reader-body");
+        const scroll = body.scrollTop;
+        hideNoteSource();
+        renderNote(noteBody, result.summary_html);
+        showNoteSize(markdown);
+        body.scrollTop = scroll;
+        loadedNote = markdown;
+      }
+      byId("note-description").textContent = result.description ?? "";
+      byId("note-description").hidden = !result.description;
+      byId("copy-summary").hidden = !markdown;
+      showNoteTimes(result.updated_at, result.last_read_at);
+      setNoteStatus(!markdown ? "This thread has no saved note."
+        : result.note_id && !noteBody.trim() ? "This topic has no Markdown body yet." : "");
+    }
+
     async function loadNote(preservePosition = false) {
       if (!activeThread) return;
       const args = {thread_id: activeThread.thread_id};
       if (activeThread.inherited) args.from_fork = activeMain.thread_id;
+      if (activeTopic) args.note_id = activeTopic;
       const reading = ++noteRequest;
       if (!preservePosition) {
         byId("reader-body").scrollTop = 0;
         byId("note").textContent = "";
         byId("copy-summary").hidden = true;
+        byId("note-description").hidden = true;
         showNoteTimes();
         showNoteSize("");
         loadedNote = "";
@@ -847,25 +901,18 @@
         const result = await callTool("handoff_read", args);
         if (reading !== noteRequest) return;
         if (result.note_available === null) throw new Error(noteStoreUnavailable);
-        if (result.note_available === false && activeThread.thread_id !== activeMain.thread_id) {
+        if (result.note_available === false && (activeTopic || activeThread.thread_id !== activeMain.thread_id)) {
           showNote(activeMain);
           return;
         }
-        const summary = result.summary ?? "";
-        if (summary !== loadedNote) {
-          const body = byId("reader-body");
-          const scroll = body.scrollTop;
-          hideNoteSource();
-          renderNote(summary, result.summary_html);
-          showNoteSize(summary);
-          body.scrollTop = scroll;
-          loadedNote = summary;
-        }
-        byId("copy-summary").hidden = !summary;
-        showNoteTimes(result.updated_at, result.last_read_at);
-        setNoteStatus(summary ? "" : "This thread has no saved note.");
+        applyNote(result);
       } catch (error) {
         if (reading === noteRequest) {
+          if (activeTopic && error.code === "note_not_found") {
+            if (topics?.some((topic) => topic.id === activeTopic)) void loadTopics();
+            showNote(activeMain);
+            return;
+          }
           const prefix = loadedNote ? "Refresh failed. Showing the last loaded note. " : "";
           setNoteStatus(prefix + error.message, true);
         }
@@ -879,15 +926,15 @@
 
     async function copySummary() {
       const summary = loadedNote;
-      const threadId = activeThread?.thread_id;
+      const reading = noteRequest;
       try {
         await navigator.clipboard.writeText(summary);
-        if (activeThread?.thread_id === threadId && loadedNote === summary) {
+        if (reading === noteRequest && loadedNote === summary) {
           hideNoteSource();
           byId("copy-status").textContent = "Copied.";
         }
       } catch {
-        if (activeThread?.thread_id !== threadId || loadedNote !== summary) return;
+        if (reading !== noteRequest || loadedNote !== summary) return;
         byId("raw-note").hidden = false;
         byId("raw-note").open = true;
         const source = byId("note-source");
@@ -895,6 +942,83 @@
         source.focus();
         source.select();
         byId("copy-status").textContent = "Clipboard access unavailable. Use your copy shortcut to copy the selected text.";
+      }
+    }
+
+    function resetTopics() {
+      ++topicRequest;
+      topicLoading = false;
+      topics = undefined;
+      const search = byId("topic-search");
+      search.value = "";
+      renderTopics();
+      byId("topic-status").textContent = "";
+    }
+
+    function renderTopics() {
+      const search = byId("topic-search");
+      const list = byId("topic-threads");
+      const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.note : null;
+      const scroll = list.scrollTop;
+      const query = search.value.trim().toLowerCase();
+      const rows = (topics ?? []).filter((topic) => topic.id.toLowerCase().includes(query) ||
+        topic.description.toLowerCase().includes(query));
+      search.hidden = !topics?.length;
+      list.hidden = search.hidden;
+      list.replaceChildren(...rows.map((topic) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.note = topic.id;
+        button.setAttribute("aria-current", String(activeTopic === topic.id));
+        const label = document.createElement("span");
+        label.className = "label";
+        label.textContent = topic.id;
+        const description = document.createElement("span");
+        description.className = "meta preview";
+        description.textContent = topic.description;
+        description.title = topic.description;
+        button.append(label, description);
+        button.addEventListener("click", () => showNote(activeMain, stackedLayout.matches, topic.id));
+        const item = document.createElement("li");
+        item.append(button);
+        return item;
+      }));
+      if (!list.hidden && !rows.length) {
+        const item = document.createElement("li");
+        item.className = "empty";
+        item.textContent = "No matching topics.";
+        list.append(item);
+      }
+      list.scrollTop = scroll;
+      if (focusedId) {
+        const focused = Array.from(list.querySelectorAll("button")).find((button) => button.dataset.note === focusedId);
+        (focused || (search.hidden ? byId("root-note") : search)).focus({preventScroll: true});
+      }
+    }
+
+    async function loadTopics() {
+      if (!activeMain) return;
+      const revision = ++topicRequest;
+      const status = byId("topic-status");
+      topicLoading = true;
+      if (topics === undefined) status.textContent = "Loading topics...";
+      status.classList.remove("error");
+      updateControls();
+      try {
+        const result = await callTool("handoff_topics", {thread_id: activeMain.thread_id});
+        if (revision !== topicRequest) return;
+        topics = result.items;
+        renderTopics();
+        status.textContent = topics.length ? "" : "No topic notes yet.";
+      } catch (error) {
+        if (revision !== topicRequest) return;
+        status.textContent = (topics === undefined ? "" : "Showing the last loaded topic notes. ") + error.message;
+        status.classList.add("error");
+      } finally {
+        if (revision === topicRequest) {
+          topicLoading = false;
+          updateControls();
+        }
       }
     }
 
@@ -908,6 +1032,7 @@
       listLoading = true;
       updateControls();
       if (listStale || renderedRows === undefined) byId("results-count").textContent = "Loading threads...";
+      let storeAvailable;
       try {
         const args = {page: targetPage, limit: pageSize, archive_status: archiveStatus, sort_by: sortBy};
         if (query) args.query = query;
@@ -915,7 +1040,11 @@
         if (selectedId) args.selected_thread_id = selectedId;
         const result = await callTool("handoff_list", args);
         if (listRequest !== revision) return;
-        if (result.note_store_available === false && (activeMain || byId("threads").querySelector("button"))) {
+        storeAvailable = result.note_store_available;
+        const sameSelection = selectedId === activeMain?.thread_id;
+        const protectSelection = activeMain && (!sameSelection || result.selected_available !== true ||
+          activeMain.latest_at || loadedNote || topics?.length);
+        if (storeAvailable === false && (renderedRows?.hasNotes || protectSelection)) {
           throw new Error(noteStoreUnavailable);
         }
         const preservePosition = !listStale && page === result.page;
@@ -924,7 +1053,6 @@
         listStale = false;
         const rows = result.items;
         const retained = rows.find((row) => row.thread_id === activeMain?.thread_id);
-        const sameSelection = selectedId === activeMain?.thread_id;
         const selectedArchived = retained?.archived ?? (sameSelection ? result.selected_archived : null);
         if (activeMain && sameSelection && result.selected_available === false) {
           clearThread();
@@ -954,6 +1082,7 @@
           updateControls();
         }
       }
+      return storeAvailable;
     }
 
     function reloadDirectory(delay = 0) {
@@ -986,7 +1115,8 @@
           childRefreshNeeded = true;
           throw new Error(spawnIndexUnavailable);
         }
-        if (result.note_store_available === false && renderedChildren !== undefined) {
+        const haveChildNote = activeThread?.thread_id !== activeMain.thread_id && loadedNote;
+        if (result.note_store_available === false && (activeMain.latest_at || renderedChildren?.hasNotes || haveChildNote)) {
           childRefreshNeeded = true;
           throw new Error(noteStoreUnavailable);
         }
@@ -1020,14 +1150,14 @@
           activeThread = retained;
           updateThreadHeading(retained);
         }
-        if (!preserve || key !== renderedChildren) {
+        if (!preserve || key !== renderedChildren?.key) {
           const focusedId = threads.contains(document.activeElement) ? document.activeElement.dataset.thread : null;
           const scroll = preserve ? (threads.getClientRects().length ? threads.scrollTop : childScrollTop) : 0;
           threads.replaceChildren(...threadItems(rows, {
             sortBy: "note_updated", selected: activeThread?.thread_id, open: openChild,
             empty: query ? "No matching subagents." : "No subagent notes saved yet.",
           }));
-          renderedChildren = key;
+          renderedChildren = {key, hasNotes: rows.length > 0};
           childScrollTop = scroll;
           threads.scrollTop = scroll;
           if (focusedId) {
@@ -1072,16 +1202,21 @@
     async function refresh() {
       refreshing = true;
       const selectedMain = activeMain?.thread_id;
-      const selected = activeThread?.thread_id;
       const reading = noteRequest;
       try {
         const listing = loadPage(page);
         const revision = listRequest;
-        await listing;
+        const storeAvailable = await listing;
         if (revision === listRequest && selectedMain && activeMain?.thread_id === selectedMain) {
+          const readSelected = reading === noteRequest;
+          const keepNote = storeAvailable === false && loadedNote;
+          if (readSelected && keepNote) {
+            setNoteStatus("Refresh failed. Showing the last loaded note. " + noteStoreUnavailable, true);
+          }
           await Promise.all([
             !childLoading ? loadChildren(childPage) : null,
-            selected && activeThread?.thread_id === selected && reading === noteRequest ? loadNote(true) : null,
+            !topicLoading && (storeAvailable !== false || !topics?.length) ? loadTopics() : null,
+            readSelected && !keepNote ? loadNote(true) : null,
           ]);
         }
       } finally {
@@ -1091,7 +1226,7 @@
     }
 
     function flushCleanupRefresh() {
-      if (!cleanupRefreshPending || busy || listLoading || childLoading || noteLoading || refreshing) return;
+      if (!cleanupRefreshPending || busy || listLoading || childLoading || topicLoading || noteLoading || refreshing) return;
       cleanupRefreshPending = false;
       void refresh();
     }
@@ -1118,7 +1253,7 @@
         preview.textContent = missingThreads.join("\n");
         const count = missingThreads.length;
         byId("cleanup-description").textContent = count + (count === 1 ? " cleanup candidate." : " cleanup candidates.") +
-          " Thread Memory checks them again before permanently removing saved notes and rollout indexes. Archived threads are kept." +
+          " Thread Memory checks the candidates again before permanently removing their notes, revisions, read times, and rollout search entries. Forks keep any notes they already copied." +
           (result.index_warning ? " " + result.index_warning : "");
         setCleanupStatus("");
         byId("cleanup-dialog").showModal();
@@ -1173,11 +1308,11 @@
         const count = result.deleted;
         const kept = result.kept_thread_ids?.length ?? 0;
         const skipped = result.skipped_thread_count ?? 0;
-        let message = count ? "Deleted " + count + (count === 1 ? " stored record." : " stored records.")
-          : "No stored data deleted.";
+        let message = count ? "Cleanup completed (" + count + (count === 1 ? " change)." : " changes).")
+          : "Cleanup made no changes.";
         if (kept) {
           message += " Kept data for " + kept + (kept === 1 ? " thread. " : " threads. ") +
-            (result.reason || "Could not verify that surviving forks have independent copies.");
+            (result.reason || "Surviving threads still reference this data.");
         }
         if (skipped) {
           message += " Kept data for " + skipped + (skipped === 1 ? " thread that is still present." : " threads that are still present.");
@@ -1218,6 +1353,7 @@
     byId("root-note").addEventListener("click", () => {
       if (activeMain) showNote(activeMain, stackedLayout.matches);
     });
+    byId("topic-search").addEventListener("input", renderTopics);
     byId("subagent-search").addEventListener("input", () => searchChildren());
     byId("include-inherited").addEventListener("change", ({currentTarget}) => {
       searchChildren(0);

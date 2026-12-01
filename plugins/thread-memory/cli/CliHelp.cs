@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace ThreadMemoryCli;
@@ -9,34 +10,125 @@ internal static class CliHelp
         var text = new StringBuilder("""
             Usage: Thread-Memory COMMAND [OPTIONS]
 
-            Common rollout lookups:
+            Quick start:
+              Find topic note IDs  Thread-Memory memory topics
+              Read the main note   Thread-Memory memory read --note main
+              Read a topic note    Thread-Memory memory read --note ID
               See recent chat      Thread-Memory transcript --last 6
               Find a phrase        Thread-Memory search "phrase" --limit 5
               Expand a search hit  Thread-Memory read --ref REF
-              Find a tool record   Thread-Memory search TOOL_ID --role tool
-              Read tool arguments  Thread-Memory tool-input --id INPUT_ID
-              Read a tool result   Thread-Memory tool-output --id OUTPUT_ID
-
-            Check .items[].call_id or .items[].item_id for an exact match and copy the available
-            input_id or output_id. Reuse the same rollout source to open refs and IDs.
+              Find a tool call     Thread-Memory search CALL_ID --role tool
 
             Commands:
 
             """);
-        foreach (string command in commands)
-            text.AppendLine($"  {command,-15}{Describe(command).Purpose}");
+        text.Append('\n');
+        foreach (var group in commands.GroupBy(CommandGroup))
+        {
+            text.Append(group.Key).Append(":\n");
+            foreach (string command in group)
+                text.Append("  ").Append(command.PadRight(15)).Append(Describe(command).Purpose).Append('\n');
+            text.Append('\n');
+        }
         return text.Append("""
-
             Run Thread-Memory COMMAND --help for inputs, output, and an example.
             Use --thread UUID (default: CODEX_THREAD_ID). Rollout queries also accept --rollout PATH.
-            Default query output is JSON on stdout, with errors on stderr. Memory commands use plain text.
-            Check both exit codes: jq can succeed on empty input after a CLI failure.
+            Queries default to JSON. Memory topics returns JSON and memory read returns Markdown.
+            Errors go to stderr. Check the CLI exit code before parsing stdout.
             """).ToString();
+    }
+
+    private static string CommandGroup(string command) => command switch
+    {
+        "memory" => "Notes",
+        "tool-input" or "tool-output" => "Tool calls",
+        "images" or "attachments" or "export-image" or "export-audio" => "Attachments",
+        _ => "Chat and history",
+    };
+
+    internal static string ForMemory(string? action)
+    {
+        string usage = action switch
+        {
+            null => "{topics|read|write|delete}",
+            "read" or "write" => $"{action} --note ID",
+            "delete" => "delete ID",
+            _ => action,
+        };
+        string noteLimit = Program.MaxNoteBytes.ToString("N0", CultureInfo.InvariantCulture);
+        string topicLimit = ThreadMemoryHook.TopicNotes.MaxNoteBytes.ToString("N0", CultureInfo.InvariantCulture);
+        var (details, example) = action switch
+        {
+            "topics" => ("""
+                List the selected thread's other notes (topic notes) as a JSON array of {id, description}.
+                Find relevant topics by description. Open each with Thread-Memory memory read --note ID.
+                An empty directory returns []. Read the main note with memory read --note main.
+                """, "Thread-Memory memory topics"),
+            "read" => ("""
+                Write only the saved UTF-8 Markdown to stdout, without adding a newline.
+                With --note main, a known thread with no main note returns empty stdout and exit code 0.
+                Find topic IDs and descriptions with memory topics. An unknown topic ID fails with note_not_found.
+                Capture a successful topic read in PowerShell as $topicLines. To view only the body,
+                use $topicLines | Select-Object -Skip 3. Keep the three-line header when writing.
+                """, "Thread-Memory memory read --note main\n         Thread-Memory memory read --note output-layout"),
+            "write" => ($"""
+                Create or replace the whole note with UTF-8 Markdown from stdin. Blank input fails.
+                Use --note main for the main note. To update a topic, read it first and reuse its --note ID.
+                Keep the topic header and send the full updated Markdown.
+                Main notes over {noteLimit} UTF-8 bytes are truncated.
+                Topic notes over {topicLimit} UTF-8 bytes are rejected. A topic starts with three lines:
+
+                  ---
+                  description: "Output filenames and directories"
+                  ---
+
+                A description must be nonblank and single-line, even after decoding JSON escapes in quotes.
+                The header counts toward the whole topic's limit.
+                Topic IDs are 1 to 64 lowercase ASCII letters, digits, or hyphens. Start and end with a letter or digit.
+                The ID main selects the main note. The receipt reports creation or update for topics and saved bytes for all notes.
+                Writes over {Program.NoteNoticeThresholdKiB} KiB also include size guidance.
+                The file examples use PowerShell 7.4 or later to send the existing UTF-8 bytes.
+                """, "Get-Content -AsByteStream -Raw .\\main.md | Thread-Memory memory write --note main" +
+                    "\n         Get-Content -AsByteStream -Raw .\\topic.md | Thread-Memory memory write --note output-layout"),
+            "delete" => ("""
+                Archive a topic and remove it from the selected thread's directory and reads.
+                Its saved revisions remain available to earlier forks until deleted-thread cleanup.
+                An unknown topic ID fails with note_not_found. Writing the same ID creates a new topic.
+                """, "Thread-Memory memory delete output-layout"),
+            _ => ("""
+                topics    List the selected thread's other notes (topic notes) with IDs and descriptions.
+                read      Read the note selected by --note ID.
+                write     Create or replace the note selected by --note ID.
+                delete    Archive a topic by ID and remove it from current notes.
+
+                Read and write require --note ID. Use main for the main note, or choose a topic by
+                description from memory topics. Open it with memory read --note ID before replacing
+                its full Markdown with memory write --note ID using the same ID.
+                Run Thread-Memory memory ACTION --help for details.
+                """, "Thread-Memory memory topics\n         Thread-Memory memory read --note main\n         Thread-Memory memory read --note ID"),
+        };
+        string noteOption = action is "read" or "write"
+            ? "  --note ID          Required. Use main for the main note, or a topic ID.\n" : "";
+        return $"""
+            Usage: Thread-Memory memory {usage} [OPTIONS]
+
+            Example: {example}
+
+            {details}
+
+            Options:
+            {noteOption}  --thread UUID      Select a thread (default: CODEX_THREAD_ID).
+              --codex-home PATH  Select the Codex home (default: CODEX_HOME or ~/.codex).
+              --help, -h         Show this help.
+
+            Use each selector option at most once. Errors are plain text on stderr.
+            A closed output pipe exits quietly with code 141.
+            """;
     }
 
     internal static string ForCommand(string command, string[] options)
     {
-        var (purpose, example, details) = Describe(command);
+        var (purpose, examples, details) = Describe(command);
         string operands = command switch
         {
             "search" => " PATTERN",
@@ -46,119 +138,135 @@ internal static class CliHelp
             _ => "",
         };
         var text = new StringBuilder($"Usage: Thread-Memory {command}{operands} [OPTIONS]\n\n");
-        text.Append(purpose).Append('\n').Append(details).Append("\n\n")
-            .Append("Example: Thread-Memory ").Append(command).Append(' ').Append(example)
-            .Append("\n\nOptions:\n");
-        foreach (string option in options)
+        text.Append(purpose).Append("\n\nExamples:\n");
+        foreach (string example in examples)
+            text.Append("  Thread-Memory ").Append(command).Append(' ').Append(example).Append('\n');
+        text.Append('\n').Append(details).Append('\n');
+        var groups = options.ToLookup(option => OptionGroup(command, option));
+        foreach (string group in new[] { "Command options", "Scope and filters", "Output and paging", "Source and storage" })
         {
-            var (value, explanation) = DescribeOption(command, option);
-            string syntax = value.Length > 0 ? $"{option} {value}" : option;
-            text.Append("  ").Append(syntax.PadRight(28)).Append("  ").Append(explanation).Append('\n');
+            if (!groups.Contains(group))
+                continue;
+            text.Append('\n').Append(group).Append(":\n");
+            foreach (string option in groups[group])
+            {
+                var (value, explanation) = DescribeOption(command, option);
+                string syntax = value.Length > 0 ? $"{option} {value}" : option;
+                text.Append("  ").Append(syntax.PadRight(24)).Append("  ").Append(explanation).Append('\n');
+            }
         }
-        return text.Append("  --help, -h                    Show this help.").ToString();
+        return text.Append("  --help, -h                Show this help.").ToString();
     }
 
-    private static (string Purpose, string Example, string Details) Describe(string command) => command switch
+    private static string OptionGroup(string command, string option) => option switch
     {
-        "memory" => ("Read or write a persistent Markdown thread note.", "", ""),
-        "diagnostics" => ("Read recorded Thread Memory hook activity.", "--limit 10",
-            "JSON .items lists recent events, newest first. With --summary, it contains aggregate reminder counts."),
-        "inspect" => ("Summarize the available rollout segments and compaction checkpoints.", "--thread UUID",
+        "--thread" or "--rollout" or "--previous" or "--output" or "--salvage" or "--codex-home" => "Source and storage",
+        "--since" or "--until" or "--origin" or "--window" or "--segment" or "--turn" or
+            "--type" or "--role" or "--tool" or "--phase" => "Scope and filters",
+        "--lines" when command is not ("tool-input" or "tool-output") => "Scope and filters",
+        "--limit" or "--cursor" or "--max-chars" or "--budget-chars" or "--format" or "--last" => "Output and paging",
+        _ => "Command options",
+    };
+
+    private static (string Purpose, string[] Examples, string Details) Describe(string command) => command switch
+    {
+        "memory" => ("Manage a thread's main note and topic notes.", [], ""),
+        "inspect" => ("Summarize rollout segments and compaction checkpoints.", ["--thread UUID"],
             "JSON includes segments, checkpoint_count, and up to five recent checkpoints. Use windows for the full list."),
-        "lineage" => ("Trace a thread's fork ancestry and rollout sources.", "--thread UUID",
+        "lineage" => ("Trace a thread's fork ancestry and rollout sources.", ["--thread UUID"],
             "JSON fork_chain starts with the selected thread. fork_chain_end explains why the walk stopped."),
-        "windows" => ("List compaction windows and their source locations.", "--window current",
+        "windows" => ("List compaction windows and their source locations.", ["--window current"],
             "JSON .items lists matching windows. Add --with-tokens for totals or pass next_cursor to --cursor to continue."),
-        "tokens" => ("Report recorded token usage in the selected scope.", "--window current --by-response --limit 5",
-            "JSON shows usage totals. Choose --by-response or --by-summary to also return .items and next_cursor."),
-        "inventory" => ("Count rollout records by type and role.", "--window current --limit 10",
+        "tokens" => ("Report token usage totals or page through usage details.",
+            ["--window current", "--window current --by-response --limit 5"],
+            "Totals are returned by default. Add --by-response or --by-summary for .items and next_cursor.\n" +
+            "With --cursor, repeat the same scope and the same --by-response or --by-summary mode."),
+        "inventory" => ("Count rollout records by type and role.", ["--window current --limit 10"],
             "JSON .items contains grouped counts and example.ref. Use read --ref REF to inspect that record."),
-        "search" => ("Find literal text in readable rollout fields and tool metadata.", "\"phrase\" --limit 5",
-            "Check .items[].text. Open a hit with Thread-Memory read --ref REF.\n" +
-            "Use the same rollout source to open refs or tool payloads.\n" +
-            "\n" +
-            "For tool records, search matches metadata only. Find a recorded ID with\n" +
-            "  Thread-Memory search TOOL_ID --role tool\n" +
-            "Match the full .items[].call_id to link records or .items[].item_id for one record.\n" +
-            "Pass input_id to tool-input --id or output_id to tool-output --id.\n" +
-            "For a payload fragment, list candidates by time, window, or turn.\n" +
-            "  Thread-Memory read --tool NAME --window current --metadata-only\n" +
-            "Use --role tool in place of --tool NAME if the name is unknown.\n" +
-            "\n" +
-            "For recent hits, use --since TIME or --window current.\n" +
-            "Text from --before and --after is in .context[].fields[].text.\n" +
+        "search" => ("Find literal text in rollout fields and tool metadata.",
+            ["\"phrase\" --limit 5", "CALL_ID --role tool"],
+            "Check .items[].text. Open a hit with Thread-Memory read --ref REF using the same source.\n" +
+            "Without --cursor, results start at the first match. For recent hits, use --since TIME or --window current.\n" +
+            "Tool hits show metadata. Compare .items[].call_id or .items[].item_id exactly.\n" +
+            "Pass input_id to tool-input --id or output_id to tool-output --id to open the payload.\n" +
+            "For a payload fragment, scope read --tool NAME --metadata-only. If unknown, use --role tool instead.\n" +
+            "Context excerpts from --before or --after are in .context[].fields[].text.\n" +
             "For a pattern starting with '-', put options first and place -- before the pattern."),
-        "read" => ("Read rollout record metadata and selected text.", "--ref REF",
-            "JSON text is in .items[].fields[].text. For a search ref without --chars, text_truncated reports omitted text.\n" +
-            "For tool payloads, pass input_id to tool-input or output_id to tool-output."),
-        "tool-input" => ("Read a tool call's arguments by input_id.", "--id INPUT_ID",
+        "read" => ("Read rollout records, fields, or text slices.",
+            ["--ref REF", "--window current --role user --limit 5", "--tool NAME --window current --metadata-only"],
+            "By reference: reuse the source. With --ref omit scope, filters, field selectors, --metadata-only, and --cursor.\n" +
+            "By scope: choose at most one of --field, --field-index, or --metadata-only.\n" +
+            "Text is in .items[].fields[].text. For a slice or field ref, text_truncated describes the selected range.\n" +
+            "For the whole field, check that text_offset is 0 and text has text_total_chars Unicode code points.\n" +
+            "Use memory read --note ID for notes, and tool-input or tool-output for tool payloads."),
+        "tool-input" => ("Read a tool call's arguments by input_id.", ["--id INPUT_ID"],
             "Copy .items[].input_id from search or read and keep the same rollout source.\n" +
-            "To look up a call_id or item_id, run Thread-Memory search TOOL_ID --role tool.\n" +
+            "Find candidates with search RECORDED_ID --role tool, then compare the full call_id or item_id.\n" +
             "JSON text is in .items[].text. Use --pointer for a typed .value."),
-        "tool-output" => ("Read a tool call's result by output_id.", "--id OUTPUT_ID",
+        "tool-output" => ("Read a tool call's result by output_id.", ["--id OUTPUT_ID"],
             "Copy .items[].output_id from search or read and keep the same rollout source.\n" +
-            "To look up a call_id or item_id, run Thread-Memory search TOOL_ID --role tool.\n" +
+            "Find candidates with search RECORDED_ID --role tool, then compare the full call_id or item_id.\n" +
             "JSON text is in .items[].text. Use --pointer for a typed .value."),
-        "instructions" => ("Read system or developer messages in a compaction snapshot.", "--window 2 --role developer --limit 5",
+        "instructions" => ("Read system or developer messages in a compaction snapshot.", ["--window 2 --role developer --limit 5"],
             "Find checkpoint numbers with windows. JSON .items[].checkpoint_item is the index accepted by --item."),
-        "transcript" => ("Read recorded user and assistant messages.", "--last 6",
-            "Recorded chat can include rolled-back turns. JSON .items contains messages and refs.\n" +
-            "Use --format markdown for readable chat. Omit --last to page forward."),
-        "images" => ("List image metadata and image IDs without exporting files.", "--window current --limit 5",
+        "transcript" => ("Read recorded user and assistant messages.", ["--last 6", "--limit 6", "--limit 6 --cursor CURSOR"],
+            "Recent messages: --last N returns the tail, with next_cursor set to null in JSON. Omit --cursor.\n" +
+            "Forward pages: use --limit and continue the same query with --cursor. Omit --last.\n" +
+            "JSON .items contains messages and refs. Recorded chat can include rolled-back turns."),
+        "images" => ("List image metadata and image IDs without exporting files.", ["--window current --limit 5"],
             "JSON has .items and next_cursor. Pass image_id to export-image using the same source."),
-        "attachments" => ("List image and audio metadata without exporting files.", "--media audio --role user --limit 5",
+        "attachments" => ("List image and audio metadata without exporting files.", ["--media audio --role user --limit 5"],
             "JSON has .items and next_cursor. Items include media, kind, availability, and recorded paths when present.\n" +
             "Pass image_id to export-image or audio attachment_id to export-audio with the same source.\n" +
             "Only one selector can read from stdin."),
-        "export-image" => ("Export images selected by image_id.", "--id ID --max-resolution 512",
+        "export-image" => ("Export images selected by image_id.", ["--id ID --max-resolution 512"],
             "JSON .images reports thumbnail_file and any embedded_file. With --original, read original_file.\n" +
             "Check invalid_id_count, unknown_ids, and per-item export_error."),
-        "export-audio" => ("Export audio selected by attachment_id.", "--id ID",
+        "export-audio" => ("Export audio selected by attachment_id.", ["--id ID"],
             "JSON .attachments reports audio_file. Local audio is not copied.\n" +
             "Check invalid_id_count, unknown_ids, and per-item export_error."),
-        "recover" => ("Find messages and images missing from a compaction snapshot.", "--window 2 --max-images 0",
+        "recover" => ("Find messages and images missing from a compaction snapshot.", ["--window 2 --max-images 0"],
             "Check JSON status and candidate counts. Results show content missing verbatim from the replacement history."),
         _ => throw new InvalidOperationException($"Missing help for {command}."),
     };
 
     private static (string Value, string Explanation) DescribeOption(string command, string option) => option switch
     {
-        "--thread" => ("UUID", "Select a thread (default: CODEX_THREAD_ID)."),
-        "--rollout" => ("PATH", "Read a specific rollout file instead of selecting a thread."),
-        "--previous" => ("PATH", "Provide a referenced predecessor rollout. Repeat for multiple files."),
-        "--output" => ("NEW_PATH", "Save the result to a new file and print a JSON receipt."),
-        "--salvage" => ("", "Skip damaged rollout records and report their locations."),
-        "--codex-home" => ("PATH", "Select the Codex home (default: CODEX_HOME or ~/.codex)."),
+        "--thread" => ("UUID", "Select a thread. Default: CODEX_THREAD_ID."),
+        "--rollout" => ("PATH", "Use a rollout file. Omit --thread."),
+        "--previous" => ("PATH", "Supply a referenced predecessor rollout. Repeat for each file."),
+        "--output" => ("NEW_PATH", "Write to a new file and print a JSON receipt."),
+        "--salvage" => ("", "Skip damaged records and report their locations."),
+        "--codex-home" => ("PATH", "Codex home. Default: CODEX_HOME or ~/.codex."),
         "--since" => ("TIME", command == "windows"
             ? "Match windows overlapping this inclusive lower bound. Use ISO 8601 with a zone."
-            : "Include records at or after an ISO 8601 timestamp with a zone."),
+            : "Inclusive lower bound, ISO 8601 with zone."),
         "--until" => ("TIME", command == "windows"
             ? "Match windows overlapping this exclusive upper bound. Use ISO 8601 with a zone."
-            : "Include records before an ISO 8601 timestamp with a zone."),
-        "--origin" => ("ORIGIN", "Filter history ownership: all (default), current, inherited, or unknown."),
+            : "Exclusive upper bound, ISO 8601 with zone."),
+        "--origin" => ("ORIGIN", "Ownership: all (default), current (own records), inherited, or unknown."),
         "--window" => command switch
         {
             "instructions" => ("N", "Required numbered compaction checkpoint from windows."),
             "recover" => ("N", "Numbered checkpoint from windows (default: latest own checkpoint in the active rollout)."),
-            _ => ("N|current", "Select a numbered checkpoint window or the open window."),
+            _ => ("N|current", "Select a numbered checkpoint or the open window."),
         },
         "--segment" => ("NAME_OR_ID", "Restrict to one rollout segment."),
         "--lines" => command is "tool-input" or "tool-output"
             ? ("N|START:END", "Page through N payload lines (default: 20) or jump to a 1-based inclusive range.")
-            : ("START:END", "Select 1-based inclusive physical JSONL lines in each segment."),
+            : ("START:END", "Physical JSONL lines per segment (1-based, inclusive)."),
         "--turn" => ("ID", "Restrict to a recorded turn."),
         "--limit" => command switch
         {
-            "diagnostics" => ("N", "Return up to N recent events (default: 20, maximum: 2048)."),
-            "search" => ("N", "Return up to N hits per page in rollout order (default: 20). Start at the first match without --cursor."),
+            "search" => ("N", "Up to N hits per page in rollout order (default: 20)."),
             "tokens" => ("N", "Return up to N detail items per page (default: 20)."),
             _ => ("N", "Return up to N items per page (default: 20)."),
         },
         "--cursor" => command switch
         {
             "tool-input" or "tool-output" => ("CURSOR|-", "Resume next_cursor or read it from stdin. Omit --id, --lines, --pointer, and --budget-chars."),
-            "tokens" => ("CURSOR|-", "Resume next_cursor with the same scope and detail mode. Use - for one stdin line."),
-            _ => ("CURSOR|-", "Resume next_cursor with the same query. Use - for one stdin line."),
+            "tokens" => ("CURSOR|-", "Resume next_cursor in the same detail mode. Use - for stdin."),
+            _ => ("CURSOR|-", "Continue the same query with next_cursor. Use - for stdin."),
         },
         "--max-chars" => command switch
         {
@@ -167,32 +275,31 @@ internal static class CliHelp
             "read" => ("N", $"Default: 400 characters, or {HistoryRecords.DefaultReferenceChars} with --ref; capped by --budget-chars."),
             _ => ("N", "Cap each record excerpt (default: 400 characters)."),
         },
-        "--budget-chars" => ("N", "Cap text per page (default: 4000 characters)."),
+        "--budget-chars" => ("N", "Total excerpt characters per page (default: 4000)."),
         "--type" => command == "inventory"
-            ? ("TYPE", "Match a record kind, raw or projected type, or extension. Repeat to add types.")
-            : ("TYPE", "Match a kind, event type, or projected type (inventory's example.read_type). Repeat to add types."),
+            ? ("TYPE", "Match a kind, raw or projected type, or extension. Repeatable.")
+            : ("TYPE", "Match a kind or type. See inventory's example.read_type. Repeatable."),
         "--role" => command switch
         {
             "transcript" => ("ROLE", "Choose user or assistant. Repeat for both."),
             "instructions" => ("ROLE", "Choose system or developer. Repeat for both."),
-            _ => ("ROLE", "Choose user, assistant, system, developer, or tool. Repeat for more roles."),
+            _ => ("ROLE", "user, assistant, system, developer, or tool. Repeatable."),
         },
         "--with-tokens" => ("", "Add token_usage totals to each returned window."),
-        "--by-response" => ("", "Add paged per-response usage. Omit --by-summary."),
-        "--by-summary" => ("", "Page encrypted summary counts and matched output token counts."),
-        "--summary" => ("", "Count reminders across threads. Omit --thread and --limit."),
+        "--by-response" => ("", "Page per-response usage. Omit --by-summary."),
+        "--by-summary" => ("", "Page encrypted summary counts and matched output token counts. Omit --by-response."),
         "--tool" => ("NAME", "Match the exact tool name."),
         "--regex" => ("", "Treat PATTERN as a .NET regular expression."),
         "--ignore-case" => ("", "Match text case-insensitively (alias: -i)."),
-        "--before" => ("N", "Include context within N physical lines before a hit in its segment (0 to 20; -B)."),
-        "--after" => ("N", "Include context within N physical lines after a hit in its segment (0 to 20; -A)."),
+        "--before" => ("N", "Context up to N physical lines before a hit in its segment (0 to 20, alias -B)."),
+        "--after" => ("N", "Context up to N physical lines after a hit in its segment (0 to 20, alias -A)."),
         "--ref" => command == "read"
-            ? ("REF|-", "Reopen one record or field in the same source, or read one ref from stdin. Replaces history filters.")
+            ? ("REF|-", "Reopen a record or field. Use - to read one ref from stdin.")
             : ("REF|-", "Catalog attachments on one record, or read one ref from stdin. Replaces history scope filters."),
-        "--metadata-only" => ("", "Show record metadata and body_available without text."),
+        "--metadata-only" => ("", "Show metadata and body_available. Omit --chars."),
         "--field" => ("NAME", "Read a field by name."),
         "--field-index" => ("N", "Read a field by zero-based index."),
-        "--chars" => ("START:END", "Read a zero-based character slice with END excluded."),
+        "--chars" => ("START:END", "Zero-based character slice. END is exclusive."),
         "--id" => command switch
         {
             "tool-input" => ("ID|-", "Select one input_id, or read one ID from stdin."),
@@ -203,8 +310,8 @@ internal static class CliHelp
         },
         "--pointer" => ("JSON_POINTER", "Select a typed JSON value. Use '' for the root and omit --lines."),
         "--item" => ("N", "Select the zero-based checkpoint_item index."),
-        "--last" => ("N", "Return up to N latest matches in recorded order, within the text budget. Overrides --limit."),
-        "--phase" => ("PHASE", "Match the recorded assistant phase: final, commentary, or partial."),
+        "--last" => ("N", "Return the last N matches in recorded order, within the budget. Overrides --limit."),
+        "--phase" => ("PHASE", "Include only assistant messages in final, commentary, or partial."),
         "--format" => ("FORMAT", "Choose json (default) or markdown."),
         "--media" => ("TYPE", "Choose image or audio. Omit to include both."),
         "--kind" => ("KIND", "Choose inline, local, or reference."),

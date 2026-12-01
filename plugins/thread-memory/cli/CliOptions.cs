@@ -15,7 +15,7 @@ internal sealed class CliOptions
     private const int MaxSelectorBytes = 256 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly HashSet<string> Switches = [
-        "--salvage", "--with-tokens", "--by-response", "--by-summary", "--metadata-only", "--summary",
+        "--salvage", "--with-tokens", "--by-response", "--by-summary", "--metadata-only",
         "--regex", "--ignore-case", "--original"
     ];
     private static readonly HashSet<string> Nonnegative = [
@@ -24,8 +24,7 @@ internal sealed class CliOptions
     private static readonly HashSet<string> Positive = ["--limit", "--last", "--budget-chars", "--max-resolution"];
     private static readonly Dictionary<string, string> Commands = new(StringComparer.Ordinal)
     {
-        ["memory"] = "--thread --codex-home",
-        ["diagnostics"] = "--thread --codex-home --summary --limit",
+        ["memory"] = "--thread --codex-home --note",
         ["inspect"] = Source,
         ["lineage"] = Source,
         ["windows"] = $"{Source} {Time} {Page} --window --with-tokens",
@@ -49,6 +48,7 @@ internal sealed class CliOptions
 
     internal string Command { get; }
     internal string? Pattern { get; private set; }
+    internal string? MemoryDeleteId { get; private set; }
     internal bool Help { get; private set; }
     internal string Home => Path.GetFullPath(One("--codex-home") ??
         Environment.GetEnvironmentVariable("CODEX_HOME") ??
@@ -94,11 +94,16 @@ internal sealed class CliOptions
             }
             if (positionals || !argument.StartsWith('-') || argument == "-")
             {
+                if (options.Command == "memory" && options.Pattern == "delete" && options.MemoryDeleteId is null)
+                {
+                    options.MemoryDeleteId = argument;
+                    continue;
+                }
                 if (options.Command is not ("memory" or "search") || options.Pattern is not null)
                     throw Invalid(export ? "Unexpected attachment export argument. Repeat --id or pipe IDs to --id -."
                         : media ? $"Unexpected argument for {options.Command}." : $"Unexpected argument: {argument}.");
-                if (options.Command == "memory" && argument is not ("read" or "write"))
-                    throw Invalid($"Unknown memory action: {argument}. Use read or write.");
+                if (options.Command == "memory" && argument is not ("topics" or "read" or "write" or "delete"))
+                    throw Invalid($"Unknown memory action: {argument}. Use topics, read, write, or delete.");
                 options.Pattern = argument;
                 continue;
             }
@@ -115,6 +120,8 @@ internal sealed class CliOptions
                 throw Invalid(media
                     ? $"Unknown option for {options.Command}."
                     : $"Unknown option for {options.Command}: {rawName}.");
+            if (options.Command == "memory" && options.Has(name))
+                throw Invalid($"memory accepts {name} only once.");
             string? value = equals < 0 ? null : argument[(equals + 1)..];
             if (Switches.Contains(name))
             {
@@ -188,54 +195,28 @@ internal sealed class CliOptions
         if (Command.Length == 0)
             return CliHelp.Overview(Commands.Keys);
         if (Command == "memory")
-            return MemoryUsage();
+            return CliHelp.ForMemory(Pattern);
         return CliHelp.ForCommand(Command, Commands[Command].Split(' '));
-    }
-
-    private string MemoryUsage()
-    {
-        string action = Pattern ?? "{read|write}";
-        string noteLimit = Program.MaxNoteBytes.ToString("N0", CultureInfo.InvariantCulture);
-        string description = action switch
-        {
-            "read" => """
-                Write only the saved UTF-8 Markdown to stdout.
-                Output is empty when the thread has no saved note.
-                """,
-            "write" => $"""
-                Create or replace the whole note with UTF-8 Markdown from stdin.
-                Notes over {noteLimit} UTF-8 bytes are shortened, with a warning in the save receipt.
-                """,
-            _ => """
-                read   Print only the saved Markdown.
-                write  Create or replace the whole note with UTF-8 Markdown on stdin.
-
-                Use Thread-Memory memory ACTION --help for details.
-                """,
-        };
-        string example = action == "write" ? "'## Current goal' | Thread-Memory memory write" : "Thread-Memory memory read";
-        return $"""
-            Usage: Thread-Memory memory {action} [OPTIONS]
-
-            {description}
-
-            Writes report saved bytes, with a notice over {Program.NoteNoticeThresholdKiB} KiB.
-            Command errors print the reason to stderr and exit nonzero.
-            A closed output pipe exits quietly with code 141.
-
-            Example: {example}
-
-            Options:
-              --thread UUID      Select a thread (default: CODEX_THREAD_ID).
-              --codex-home PATH  Use a different Codex home.
-              --help, -h         Show this help.
-            """;
     }
 
     private void Validate()
     {
-        if (Command == "memory" && Pattern is null)
-            throw Invalid("memory requires read or write.");
+        if (Command == "memory")
+        {
+            if (Pattern is null)
+                throw Invalid("memory requires topics, read, write, or delete.");
+            if (Pattern is "read" or "write")
+            {
+                if (string.IsNullOrWhiteSpace(One("--note")))
+                    throw Invalid($"memory {Pattern} requires --note ID. Use --note main for the main note.");
+            }
+            else if (Has("--note"))
+            {
+                throw Invalid("--note is available only for memory read and memory write.");
+            }
+            if (Pattern == "delete" && MemoryDeleteId is null)
+                throw Invalid("memory delete requires a topic ID.");
+        }
         if (Command == "search" && Pattern is null)
             throw Invalid("search requires a pattern.");
         if (Command == "search" && Pattern?.Length == 0)
@@ -244,8 +225,6 @@ internal sealed class CliOptions
         Exclusive("--by-response", "--by-summary");
         Exclusive("--field", "--field-index", "--metadata-only");
         Exclusive("--last", "--cursor");
-        if (Command == "diagnostics" && Has("--summary") && (Has("--thread") || Has("--limit")))
-            throw Invalid("--summary applies to all threads and cannot use --thread or --limit.");
         if (Command is "tool-input" or "tool-output")
         {
             Exclusive("--id", "--cursor");
@@ -293,8 +272,6 @@ internal sealed class CliOptions
         }
         if (One("--chars") is string chars)
             ValidateRange("--chars", chars, min: 0, inclusive: false);
-        if (Command == "diagnostics")
-            Integer("--limit", 20, maximum: 2048);
         Choice("--origin", "all", "current", "inherited", "unknown");
         Choice("--format", "json", "markdown");
         Choice("--kind", "inline", "local", "reference");

@@ -25,7 +25,7 @@ var utf8 = new UTF8Encoding(false, true);
 try
 {
     await Help();
-    Console.WriteLine("Passed rollout quick-start examples and command help.");
+    Console.WriteLine("Passed command help layout and usage guidance.");
     await IndexedHistory();
     Console.WriteLine("Passed scoped history, references, and latest messages after append.");
     await UnicodeSearch();
@@ -56,31 +56,83 @@ finally
 async Task Help()
 {
     const string expandHit = "read --ref REF";
-    string thread = Guid.NewGuid().ToString();
-    var overview = await Invoke(thread, ["--help"]);
-    Require(overview.Status == 0 && overview.Error.Length == 0, "Overview help should succeed without a rollout.");
-    int commands = overview.Output.IndexOf("Commands:", StringComparison.Ordinal);
-    foreach (string example in new[] { "transcript --last 6", "search \"phrase\" --limit 5", expandHit })
+    string overview = (await HelpText("--help")).ReplaceLineEndings("\n");
+    InOrder(overview, "Quick start", "Thread-Memory memory topics\n", "Thread-Memory memory read --note main\n",
+        "Thread-Memory memory read --note ID\n",
+        "Thread-Memory transcript --last", "Thread-Memory search \"phrase\" --limit", $"Thread-Memory {expandHit}", "Commands:");
+
+    (string Name, string[] Commands)[] groups =
+    [
+        ("Notes", ["memory"]),
+        ("Chat and history", ["transcript", "search", "read", "inspect", "lineage", "windows", "tokens", "inventory",
+            "instructions", "recover"]),
+        ("Tool calls", ["tool-input", "tool-output"]),
+        ("Attachments", ["images", "attachments", "export-image", "export-audio"]),
+    ];
+    string[] overviewLines = overview.Split('\n').Select(line => line.Trim()).ToArray();
+    int previousGroup = Array.IndexOf(overviewLines, "Commands:");
+    foreach ((string name, string[] groupCommands) in groups)
     {
-        int offset = overview.Output.IndexOf($"Thread-Memory {example}", StringComparison.Ordinal);
-        Require(offset >= 0 && offset < commands, $"Overview should show '{example}' before the command list.");
+        int group = Array.IndexOf(overviewLines, name + ":");
+        Require(group > previousGroup, $"Overview should show the '{name}' command group in order.");
+        int end = Array.FindIndex(overviewLines, group + 1, line => groups.Any(next => line == next.Name + ":"));
+        foreach (string command in groupCommands)
+        {
+            int entry = Array.FindIndex(overviewLines, line => line.StartsWith(command + " ", StringComparison.Ordinal));
+            Require(entry > group && (end == -1 || entry < end), $"Overview should list '{command}' under '{name}'.");
+        }
+        previousGroup = group;
     }
 
-    var transcript = await Invoke(thread, ["transcript", "--help"]);
-    Require(transcript.Status == 0 && transcript.Error.Length == 0 &&
-        transcript.Output.Contains("Thread-Memory transcript --last 6", StringComparison.Ordinal),
-        "Transcript help should show how to read recent chat.");
-    var search = await Invoke(thread, ["search", "--help"]);
-    Require(search.Status == 0 && search.Error.Length == 0 &&
-        search.Output.Contains(".items[].text", StringComparison.Ordinal) &&
-        search.Output.Contains($"Thread-Memory {expandHit}", StringComparison.Ordinal),
-        "Search help should show how to inspect an excerpt and expand a hit.");
-    var read = await Invoke(thread, ["read", "--help"]);
-    Require(read.Status == 0 && read.Error.Length == 0 &&
-        read.Output.Contains($"Thread-Memory {expandHit}", StringComparison.Ordinal) &&
-        read.Output.Contains(".items[].fields[].text", StringComparison.Ordinal) &&
-        read.Output.Contains("400 characters, or 1000 with --ref", StringComparison.Ordinal),
-        "Read help should show how to request and locate a longer excerpt.");
+    string search = await HelpText("search", "--help");
+    InOrder(search, "Examples:", "Thread-Memory search \"phrase\" --limit", "--role tool",
+        "Scope and filters:", "Output and paging:", "Source and storage:", "--salvage");
+    Require(search.Contains(".items[].text", StringComparison.Ordinal) &&
+        search.Contains($"Thread-Memory {expandHit}", StringComparison.Ordinal),
+        "Search help should show how to inspect and expand a hit.");
+
+    string read = await HelpText("read", "--help");
+    InOrder(read, $"Thread-Memory {expandHit}", "Thread-Memory read --window",
+        "Thread-Memory read --tool", "Source and storage:", "--salvage");
+    Require(read.Contains(".items[].fields[].text", StringComparison.Ordinal),
+        "Read help should show where to find the excerpt.");
+    DescribesTogether(read, "--max-chars", "400", "1000");
+    DescribesTogether(read, "--ref", "--metadata-only");
+    DescribesTogether(read, "text_offset", "text_total_chars");
+
+    string transcript = await HelpText("transcript", "--help");
+    InOrder(transcript, "Thread-Memory transcript --last", "Thread-Memory transcript --limit",
+        "Source and storage:", "--salvage");
+    DescribesTogether(transcript, "--last", "--cursor");
+    DescribesTogether(transcript, "--phase", "assistant");
+
+    string tokens = await HelpText("tokens", "--help");
+    InOrder(tokens, "Thread-Memory tokens --window current", "Thread-Memory tokens --window current --by-response",
+        "Source and storage:", "--salvage");
+    DescribesTogether(tokens, "--cursor", "--by-response", "--by-summary");
+
+    async Task<string> HelpText(params string[] arguments)
+    {
+        var result = await Invoke("", arguments);
+        Require(result.Status == 0 && result.Error.Length == 0,
+            $"'Thread-Memory {string.Join(' ', arguments)}' should show help without a thread or rollout.");
+        return result.Output;
+    }
+
+    static void InOrder(string help, params string[] fragments)
+    {
+        int start = 0;
+        foreach (string fragment in fragments)
+        {
+            int offset = help.IndexOf(fragment, start, StringComparison.Ordinal);
+            Require(offset >= 0, $"Help should show '{fragment}' in the expected order.");
+            start = offset + fragment.Length;
+        }
+    }
+
+    static void DescribesTogether(string help, params string[] terms) =>
+        Require(help.Split('\n').Any(line => terms.All(term => line.Contains(term, StringComparison.Ordinal))),
+            $"Help should explain how {string.Join(", ", terms)} work together.");
 }
 
 async Task IndexedHistory()
@@ -107,6 +159,8 @@ async Task IndexedHistory()
     string reference = hit.GetProperty("ref").GetString()!;
     Require(hit.GetProperty("text_truncated").GetBoolean() && hit.GetProperty("text").GetString() == target[..400],
         "Search should return 400 characters by default for the long hit.");
+    await ExpectError(thread, ["read", "--ref", reference, "--window", "9"], "invalid_arguments");
+    await ExpectError(thread, ["read", "--ref", reference, "--metadata-only"], "invalid_arguments");
     JsonElement record = Item(await Query(thread, ["read", "--lines", "5:5"]));
     Require(record.GetProperty("fields")[0].GetProperty("text").GetString() == target[..400],
         "Read without a reference should still return 400 characters by default.");
@@ -118,7 +172,15 @@ async Task IndexedHistory()
     Require(Item(windows).GetProperty("start").GetProperty("line").GetInt64() == 7 &&
         Item(windows).GetProperty("compacted_at").ValueKind == JsonValueKind.Null,
         "The open window did not start after the last compaction.");
-    ExpectLines(await Query(thread, ["transcript", "--last", "2"]), 5, 7);
+    JsonElement recent = await Query(thread, ["transcript", "--last", "2", "--limit", "1"]);
+    ExpectLines(recent, 5, 7);
+    Require(recent.GetProperty("next_cursor").ValueKind == JsonValueKind.Null,
+        "Transcript tail mode does not produce a continuation cursor.");
+    ExpectLines(await Query(thread, ["transcript", "--phase", "final", "--role", "user"]));
+    string cursor = (await Query(thread, ["transcript", "--limit", "1"])).GetProperty("next_cursor").GetString()!;
+    ExpectLines(await Query(thread, ["transcript", "--limit", "1", "--cursor", cursor]), 5);
+    await ExpectError(thread, ["transcript", "--last", "2", "--cursor", cursor], "invalid_arguments");
+    await ExpectError(thread, ["tokens", "--cursor", cursor], "invalid_arguments");
 
     File.AppendAllText(path, Message(8, "newly appended") + """{"type":""", utf8);
     JsonElement read = Item(await Query(thread, ["read", "--ref", "-"], reference + "\n"));
@@ -147,6 +209,15 @@ async Task IndexedHistory()
     Require(!slice.GetProperty("text_truncated").GetBoolean() &&
         slice.GetProperty("fields")[0].GetProperty("text").GetString() == target[tailOffset..],
         "A complete explicit slice must not report truncation just because it omitted the prefix.");
+    string fieldRef = Item(await Query(thread, ["read", "--lines", "5:5", "--field-index", "0", "--chars", "0:6"]))
+        .GetProperty("ref").GetString()!;
+    JsonElement reopenedSlice = Item(await Query(thread, ["read", "--ref", fieldRef]));
+    JsonElement reopenedField = reopenedSlice.GetProperty("fields")[0];
+    Require(!reopenedSlice.GetProperty("text_truncated").GetBoolean() &&
+        reopenedField.GetProperty("text").GetString() == target[..6] &&
+        reopenedField.GetProperty("text_offset").GetInt32() == 0 &&
+        reopenedField.GetProperty("text_total_chars").GetInt32() == totalChars,
+        "A reopened field ref must distinguish a complete slice from complete field coverage.");
     JsonElement clipped = Item(await Query(thread, ["read", "--ref", tailRef, "--chars", tailRange, "--budget-chars", "999"]));
     Require(clipped.GetProperty("text_truncated").GetBoolean() &&
         clipped.GetProperty("fields")[0].GetProperty("text").GetString() == target[tailOffset..^2],
@@ -450,7 +521,8 @@ async Task<JsonElement> Query(string thread, string[] arguments, string? stdin =
 async Task ExpectError(string thread, string[] arguments, string code, int? line = null)
 {
     var result = await Invoke(thread, arguments);
-    Require(result.Status == 1 && result.Output.Length == 0,
+    int status = code == "invalid_arguments" ? 2 : 1;
+    Require(result.Status == status && result.Output.Length == 0,
         $"{arguments[0]} should fail with JSON stderr. Exit {result.Status}.");
     JsonElement error = JsonElement.Parse(result.Error).GetProperty("error");
     Require(error.GetProperty("code").GetString() == code &&

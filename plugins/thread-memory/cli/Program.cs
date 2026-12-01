@@ -37,10 +37,8 @@ internal static partial class Program
             {
                 if (!Guid.TryParse(options.Thread, out var id))
                     throw new CliInputException("memory requires --thread or CODEX_THREAD_ID with a thread UUID");
-                return Memory(options.Pattern!, options.Home, id.ToString("D"));
+                return Memory(options, id.ToString("D"));
             }
-            if (options.Command == "diagnostics")
-                return WriteDocument(Diagnostics.Run(options));
             options.ResolveStdin();
             return Query(options);
         }
@@ -61,6 +59,10 @@ internal static partial class Program
         catch (ThreadMemory.InvalidNoteRollout error)
         {
             return Fail("invalid_rollout", error.Message, path: error.Path, line: 1);
+        }
+        catch (TopicNotes.TopicException error)
+        {
+            return Fail(error.Code, error.Message);
         }
         catch (FileNotFoundException error)
         {
@@ -173,9 +175,46 @@ internal static partial class Program
         _ => throw new InvalidOperationException($"Unrouted command: {options.Command}."),
     };
 
-    private static int Memory(string action, string home, string threadId)
+    private static int Memory(CliOptions options, string threadId)
     {
+        string home = options.Home;
         var store = new HookStore(home);
+        string action = options.Pattern!;
+        string? noteId = options.One("--note");
+        switch (action)
+        {
+            case "topics":
+                var entries = TopicNotes.List(store, home, threadId, readHeader: ReadNoteHeader);
+                return WriteStdout(output => WriteJson(output, writer =>
+                {
+                    writer.WriteStartArray();
+                    foreach (var entry in entries)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("id", entry.Id);
+                        writer.WriteString("description", entry.Description);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                }));
+            case "read" when noteId is string readId && readId != "main":
+                var topic = TopicNotes.Read(store, home, threadId, readId, readHeader: ReadNoteHeader)
+                    ?? throw MissingTopic(readId);
+                return WriteStdout(output => output.Write(Utf8.GetBytes(topic.Markdown)));
+            case "write" when noteId is string writeId && writeId != "main":
+                var saved = TopicNotes.Write(store, home, threadId, writeId, ReadTopicMarkdown(), readHeader: ReadNoteHeader);
+                return WriteNoteReceipt($"{(saved.Created ? "Created" : "Updated")} topic note: {saved.Note.Id}.", saved.Note.Markdown);
+            case "delete":
+                string topicId = options.MemoryDeleteId!;
+                if (!TopicNotes.Delete(store, home, threadId, topicId, readHeader: ReadNoteHeader))
+                    throw MissingTopic(topicId);
+                return WriteStdout(output => output.Write(Utf8.GetBytes($"Deleted topic note: {topicId}.\n")));
+            case "read" or "write" when noteId == "main":
+                break;
+            default:
+                throw new InvalidOperationException($"Unrouted memory action: {action}.");
+        }
+
         if (action == "read")
         {
             var note = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader);
@@ -196,7 +235,7 @@ internal static partial class Program
         string? inheritance = null;
         try
         {
-            current = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader);
+            current = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader, prepareForWrite: true);
         }
         catch (ThreadMemory.InheritanceUnavailable error)
         {
@@ -206,16 +245,24 @@ internal static partial class Program
 
         if (ThreadMemory.SaveForCli(store, threadId, summary, current?.Revision ?? 0) is null)
             throw new ArgumentException("thread note changed before saving. Read the thread note again.");
-        int bytes = Utf8.GetByteCount(summary);
+        return WriteNoteReceipt("Note saved.", summary, truncated, inheritance);
+    }
+
+    private static CliInputException MissingTopic(string id) =>
+        new($"No topic note with ID '{id}'. Run memory topics to list topic IDs.", "note_not_found");
+
+    private static int WriteNoteReceipt(string action, string markdown, bool truncated = false, string? inheritance = null)
+    {
+        int bytes = Utf8.GetByteCount(markdown);
         var receipt = new StringBuilder();
-        receipt.Append(FormattableString.Invariant($"Note saved. Total size: {bytes:N0} UTF-8 bytes.\n"));
+        receipt.Append(FormattableString.Invariant($"{action} Total size: {bytes:N0} UTF-8 bytes.\n"));
         if (bytes > NoteNoticeThresholdKiB * 1024)
             receipt.Append(NoteSizeNotice).Append('\n');
         if (truncated)
             receipt.Append("The note was truncated to the save limit.\n");
         if (inheritance is not null)
             receipt.Append("Note inheritance was unavailable: ").Append(MediaText.OmitDataUrls(inheritance)).Append('\n');
-        return WriteStdout(output => output.Write(Encoding.UTF8.GetBytes(receipt.ToString())));
+        return WriteStdout(output => output.Write(Utf8.GetBytes(receipt.ToString())));
     }
 
     private static JsonElement ReadNoteHeader(string path)
@@ -228,6 +275,21 @@ internal static partial class Program
         {
             throw new ThreadMemory.InvalidNoteRollout(path, error.Message);
         }
+    }
+
+    private static string ReadTopicMarkdown()
+    {
+        using var stdin = Console.OpenStandardInput();
+        byte[] bytes = new byte[TopicNotes.MaxNoteBytes + 4];
+        int length = stdin.ReadAtLeast(bytes, bytes.Length, false);
+        var markdown = WithoutBom(bytes.AsSpan(0, length));
+        if (markdown.Length > TopicNotes.MaxNoteBytes)
+        {
+            // Let a producer finish writing before reporting that its input was rejected.
+            stdin.CopyTo(Stream.Null);
+            throw new CliInputException($"A topic note cannot exceed {TopicNotes.MaxNoteBytes} UTF-8 bytes.", "note_too_large");
+        }
+        return Utf8.GetString(markdown);
     }
 
     private static (string Summary, bool Truncated) ReadNote(Stream stdin)

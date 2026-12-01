@@ -25,9 +25,12 @@ try
     SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     await VerifyPanel(Path.Combine(temporary.Path, "listing"), panel, cli, plugin);
     await VerifySelectionAndIndexAvailability(Path.Combine(temporary.Path, "selection"), panel, cli);
+    await VerifyTopicNotes(Path.Combine(temporary.Path, "topics"), panel, cli);
+    await VerifyUnarchivedForkAfterTopicArchive(Path.Combine(temporary.Path, "unarchived-fork"), panel, cli);
     await VerifyChildDirectory(Path.Combine(temporary.Path, "children"), panel, cli);
     await VerifyForkDirectory(Path.Combine(temporary.Path, "fork-children"), panel, cli);
     await VerifyCleanup(Path.Combine(temporary.Path, "cleanup"), panel, cli);
+    await VerifySearchOnlyCleanup(Path.Combine(temporary.Path, "search-only-cleanup"), panel, cli);
     Console.WriteLine("Thread Memory MCP panel checks passed.");
     return 0;
 }
@@ -43,10 +46,10 @@ static string PluginDirectory([CallerFilePath] string path = "") =>
 static async Task VerifyPanel(string home, string panel, string cli, string plugin)
 {
     Directory.CreateDirectory(home);
-    string assets = Path.Combine(plugin, "skills", "thread-memory", "assets");
+    string assets = Path.Combine(plugin, "panel", "assets");
     string stagedPlugin = Path.Combine(home, "panel-package");
     string stagedBin = Directory.CreateDirectory(Path.Combine(stagedPlugin, "bin")).FullName;
-    string stagedAssets = Directory.CreateDirectory(Path.Combine(stagedPlugin, "skills", "thread-memory", "assets")).FullName;
+    string stagedAssets = Directory.CreateDirectory(Path.Combine(stagedPlugin, "panel", "assets")).FullName;
     string stagedPanel = Path.Combine(stagedBin, Path.GetFileName(panel));
     File.Copy(panel, stagedPanel);
     File.Copy(Path.Combine(assets, "handoffs.html"), Path.Combine(stagedAssets, "handoffs.html"));
@@ -72,12 +75,16 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         "The first MCP resource read must serve the packaged version in the heading even without a runtime manifest.");
 
     var tools = (await mcp.Request("tools/list")).GetProperty("tools").EnumerateArray().ToArray();
-    string[] expected = ["handoff_children", "handoff_cleanup", "handoff_list", "handoff_manager", "handoff_read"];
+    string[] expected = ["handoff_children", "handoff_cleanup", "handoff_list", "handoff_manager", "handoff_read", "handoff_topics"];
     Check(tools.Select(tool => tool.GetProperty("name").GetString()).Order().SequenceEqual(expected),
         "The panel advertises unexpected tools.");
     foreach (var tool in tools)
         Check(tool.GetProperty("_meta").GetProperty("ui").GetProperty("visibility").EnumerateArray()
             .Select(value => value.GetString()).SequenceEqual(["app"]), "Panel tools must be app-only.");
+    Check(Annotations("handoff_topics").GetProperty("readOnlyHint").GetBoolean()
+        && Annotations("handoff_read").GetProperty("readOnlyHint").GetBoolean()
+        && Annotations("handoff_cleanup").GetProperty("destructiveHint").GetBoolean(),
+        "Note browsing and deleted-thread cleanup must advertise their effects.");
 
     var entrypoint = tools.Single(tool => tool.GetProperty("name").GetString() == "handoff_manager");
     var metadata = entrypoint.GetProperty("_meta");
@@ -104,9 +111,9 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
     var unreadableNote = await mcp.Tool("handoff_read", new { thread_id = spawned });
     Check(!missingStore.GetProperty("note_store_available").GetBoolean()
         && !missingChildStore.GetProperty("note_store_available").GetBoolean()
-        && missingStore.GetProperty("selected_available").ValueKind == JsonValueKind.Null
+        && missingStore.GetProperty("selected_available").GetBoolean()
         && unreadableNote.GetProperty("note_available").ValueKind == JsonValueKind.Null,
-        "The missing note store cannot confirm that a selection, directory row, or note was removed.");
+        "A verified main thread remains selectable before its note store is created.");
 
     string fallbackPath = WriteRollout(home, fallback, archived: true);
     await SaveNote(cli, home, fallback, "Archived note without an index row");
@@ -214,6 +221,8 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         && WebUtility.HtmlDecode(plainText.Groups[1].Value) == deeplyNested,
         "A note that exceeds the Markdown nesting limit must remain readable as escaped plain text.");
     await mcp.Finish();
+
+    JsonElement Annotations(string name) => tools.Single(tool => tool.GetProperty("name").GetString() == name).GetProperty("annotations");
 }
 
 static async Task VerifySelectionAndIndexAvailability(string home, string panel, string cli)
@@ -275,6 +284,188 @@ static async Task VerifySelectionAndIndexAvailability(string home, string panel,
     var uncertain = await mcp.Tool("handoff_list", new { selected_thread_id = NewId() });
     Check(uncertain.GetProperty("selected_available").ValueKind == JsonValueKind.Null,
         "An unavailable spawn index cannot confirm that a missing group was removed.");
+    await mcp.Finish();
+}
+
+static async Task VerifyTopicNotes(string home, string panel, string cli)
+{
+    Directory.CreateDirectory(home);
+    string database = CreateThreadIndex(home);
+    string thread = NewId(), other = NewId(), child = NewId(), legacy = NewId();
+    foreach (var id in new[] { thread, other, child, legacy })
+        AddThread(database, id, id == thread ? "New work" : "Other thread", null, archived: false, updatedMs: 1);
+    WriteRollout(home, thread);
+    WriteRollout(home, other);
+    WriteRollout(home, legacy);
+    WriteRollout(home, child, source: new { subagent = new { thread_spawn = new { parent_thread_id = thread } } });
+    Execute(database, "INSERT INTO thread_spawn_edges VALUES ($parent, $child, 'closed')", ("$parent", thread), ("$child", child));
+    await using var mcp = new McpClient(panel, home);
+
+    var exact = await mcp.Tool("handoff_list", new { query = thread.ToUpperInvariant() });
+    Check(ThreadIds(exact).SequenceEqual([thread]) && exact.GetProperty("items")[0].GetProperty("latest_at").ValueKind == JsonValueKind.Null
+        && !ThreadIds(await mcp.Tool("handoff_list", new { query = child })).Any()
+        && !ThreadIds(await mcp.Tool("handoff_list", new { query = NewId() })).Any(),
+        "A complete UUID must find a verified empty main thread without adding unknown or child rows.");
+    var emptyMain = await mcp.Tool("handoff_read", new { thread_id = thread });
+    Check(!emptyMain.GetProperty("note_available").GetBoolean()
+        && (await mcp.Tool("handoff_topics", new { thread_id = thread })).GetProperty("items").GetArrayLength() == 0
+        && !exact.GetProperty("note_store_available").GetBoolean() && !File.Exists(MemoryDatabase(home)),
+        "A verified new main thread must have an empty main note and topic directory.");
+    await SaveTopic(cli, home, thread, "first-topic", "First topic on a new thread", "Created through the CLI");
+    var initialPage = await mcp.Tool("handoff_list", new { query = thread, selected_thread_id = thread });
+    Check(ThreadIds(initialPage).SequenceEqual([thread])
+        && initialPage.GetProperty("note_store_available").GetBoolean() && initialPage.GetProperty("selected_available").GetBoolean()
+        && (await mcp.Tool("handoff_read", new { thread_id = thread, note_id = "first-topic" })).GetProperty("body").GetString()
+            == "Created through the CLI",
+        "The Panel must find a CLI-created topic on refresh after an exact UUID selection in an empty store.");
+
+    const string legacyMarkdown = "# Existing main note without fields";
+    await SaveNote(cli, home, legacy, legacyMarkdown);
+    Execute(MemoryDatabase(home), """
+        DROP TABLE IF EXISTS topic_revisions;
+        DROP TABLE IF EXISTS topic_fork_initializations;
+        DROP TABLE IF EXISTS cleared_threads;
+        PRAGMA user_version = 1;
+        """);
+    var migrated = await mcp.Tool("handoff_read", new { thread_id = legacy });
+    Check(migrated.GetProperty("markdown").GetString() == legacyMarkdown
+        && (await mcp.Tool("handoff_topics", new { thread_id = legacy })).GetProperty("items").GetArrayLength() == 0,
+        "The Panel must open a version 1 note store and preserve its main note without requiring front matter.");
+
+    const string firstId = "paths", secondId = "runtime";
+    const string firstDescription = "输出目录, \"前缀\"和子目录";
+    const string firstBody = "# Paths\n\nDetails without the note header.";
+    await SaveTopic(cli, home, thread, firstId, firstDescription, firstBody);
+    await SaveTopic(cli, home, thread, secondId, "Local runtime", "Other saved topic");
+    await SaveTopic(cli, home, other, firstId, "Other thread's paths", "An independent topic");
+    var second = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId });
+    var topicOnly = await mcp.Tool("handoff_list");
+    var topicOnlyRow = topicOnly.GetProperty("items").EnumerateArray()
+        .Single(item => item.GetProperty("thread_id").GetString() == thread);
+    Check(ThreadIds(topicOnly).ToHashSet().SetEquals([thread, other, legacy])
+        && topicOnlyRow.GetProperty("latest_at").GetDateTimeOffset() == second.GetProperty("updated_at").GetDateTimeOffset(),
+        "Threads with only topic notes must appear in the directory with latest note activity.");
+
+    var directory = await mcp.Tool("handoff_topics", new { thread_id = thread });
+    var topics = directory.GetProperty("items");
+    Check(topics.GetArrayLength() == 2 && topics[0].GetProperty("id").GetString() == firstId
+        && topics[0].GetProperty("description").GetString() == firstDescription
+        && topics[0].EnumerateObject().Select(property => property.Name).Order().SequenceEqual(["description", "id", "updated_at"]),
+        "The topic directory must expose scoped IDs and descriptions without main note or Markdown bodies.");
+    var read = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId });
+    string? raw = read.GetProperty("markdown").GetString();
+    string html = read.GetProperty("summary_html").GetString()!;
+    Check(read.GetProperty("body").GetString() == firstBody
+        && read.GetProperty("note_id").GetString() == firstId && read.GetProperty("last_read_at").ValueKind == JsonValueKind.Null
+        && raw is not null && raw.StartsWith("---\ndescription: ", StringComparison.Ordinal)
+        && html.Contains("<h3>Paths</h3>", StringComparison.Ordinal) && !html.Contains("description:", StringComparison.Ordinal)
+        && raw == await RunCli(cli, home, thread, null, "memory", "read", "--note", firstId),
+        "The Panel and CLI must share raw topic Markdown while the Panel renders just the body.");
+    await SaveTopic(cli, home, thread, firstId, "Updated externally", "CLI edit");
+
+    const string mainMarkdown = "# Main checkpoint without YAML";
+    await SaveNote(cli, home, thread, mainMarkdown);
+    var main = await mcp.Tool("handoff_read", new { thread_id = thread });
+    Check(main.GetProperty("markdown").GetString() == mainMarkdown && main.GetProperty("description").ValueKind == JsonValueKind.Null,
+        "The main note must store plain Markdown without requiring or generating a description.");
+    var updated = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId });
+    Check(updated.GetProperty("body").GetString()!.Trim() == "CLI edit", "The Panel must show the updated CLI save.");
+    await RunCli(cli, home, thread, null, "memory", "delete", firstId);
+    await mcp.ExpectError("handoff_read", new { thread_id = thread, note_id = firstId }, "note_not_found");
+    var remainingTopics = (await mcp.Tool("handoff_topics", new { thread_id = thread })).GetProperty("items");
+    Check(remainingTopics.GetArrayLength() == 1 && remainingTopics[0].GetProperty("id").GetString() == secondId
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id AND note_id = 'paths' AND archived = 0", thread) == 2
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id AND note_id = 'paths' AND archived = 1", thread) == 1
+        && (await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId })).GetProperty("body").GetString() == "Other saved topic"
+        && (await mcp.Tool("handoff_read", new { thread_id = other, note_id = firstId })).GetProperty("body").GetString() == "An independent topic"
+        && (await mcp.Tool("handoff_read", new { thread_id = thread })).GetProperty("markdown").GetString() == mainMarkdown,
+        "Archiving must hide the selected topic while keeping its history, the main note, and other topics.");
+    await SaveTopic(cli, home, thread, firstId, "Recreated topic", "New content under the same ID");
+    Check((await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId })).GetProperty("body").GetString()
+        == "New content under the same ID", "Reopening a recreated topic must show the new content.");
+    await SaveTopic(cli, home, thread, secondId, "Description without a body", "");
+    var descriptionOnly = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId });
+    Check(descriptionOnly.GetProperty("note_available").GetBoolean() && descriptionOnly.GetProperty("body").GetString() == ""
+        && descriptionOnly.GetProperty("summary_html").ValueKind == JsonValueKind.Null,
+        "A topic with a valid description can be saved without a body.");
+    await RunCli(cli, home, other, null, "memory", "delete", firstId);
+    var otherSelected = await mcp.Tool("handoff_list", new { selected_thread_id = other });
+    Check(otherSelected.GetProperty("selected_available").GetBoolean()
+        && !ThreadIds(otherSelected).Contains(other)
+        && !(await mcp.Tool("handoff_read", new { thread_id = other })).GetProperty("note_available").GetBoolean(),
+        "Archiving the last topic must keep a verified thread selectable with an empty main note.");
+
+    string source = NewId(), fork = NewId();
+    string sourcePath = WriteRollout(home, source);
+    AddThread(database, source, "Topic-only thread", null, archived: false, updatedMs: 1);
+    await SaveTopic(cli, home, source, firstId, "Fork description", "Fork-time body");
+    var atFork = await mcp.Tool("handoff_read", new { thread_id = source, note_id = firstId });
+    WriteRollout(home, fork, archived: true, forkedFrom: source, timestamp: atFork.GetProperty("updated_at").GetString()!);
+    await SaveTopic(cli, home, source, firstId, "New description", "Never inherited");
+    await RunCli(cli, home, source, null, "memory", "delete", firstId);
+    Check(!ThreadIds(await mcp.Tool("handoff_list")).Contains(source)
+        && !CleanupIds(await mcp.Tool("handoff_cleanup")).Contains(source)
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id AND archived = 1", source) == 1,
+        "A live thread with only archived topics must stay hidden from routine listing and outside deleted-thread cleanup.");
+    File.Delete(sourcePath);
+    Execute(database, "DELETE FROM threads WHERE id = $id", ("$id", source));
+    Check(CleanupIds(await mcp.Tool("handoff_cleanup")).Contains(source)
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $id", fork) == 0,
+        "A deleted topic-only source must appear in cleanup preview without initializing its fork.");
+    var cleaned = await mcp.Tool("handoff_cleanup", new { thread_ids = new[] { source } });
+    Check(CleanupIds(cleaned).SequenceEqual([source])
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id", source) == 0
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $id", source) == 0
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $id", fork) == 0
+        && !ThreadIds(await mcp.Tool("handoff_list")).Contains(source),
+        "Whole-thread cleanup must purge a deleted source containing only archived topics without initializing its fork.");
+    Check((await mcp.Tool("handoff_topics", new { thread_id = fork })).GetProperty("items").GetArrayLength() == 0,
+        "An ordinary fork first accessed after source cleanup must start without the purged topics.");
+    await mcp.Finish();
+
+    string brokenHome = Path.Combine(home, "broken");
+    WriteRollout(brokenHome, thread);
+    string brokenDatabase = MemoryDatabase(brokenHome);
+    Directory.CreateDirectory(Path.GetDirectoryName(brokenDatabase)!);
+    File.WriteAllText(brokenDatabase, "Unreadable SQLite database.");
+    await using var broken = new McpClient(panel, brokenHome);
+    await broken.ExpectError("handoff_list", new { query = thread }, "panel_error");
+    await broken.ExpectError("handoff_read", new { thread_id = thread }, "panel_error");
+    await broken.Finish();
+}
+
+static async Task VerifyUnarchivedForkAfterTopicArchive(string home, string panel, string cli)
+{
+    string source = NewId(), fork = NewId();
+    WriteRollout(home, source);
+    await using var mcp = new McpClient(panel, home);
+    const string noteId = "fork-topic";
+    await SaveTopic(cli, home, source, noteId, "Fork-time description", "Fork-time body");
+    var atFork = await mcp.Tool("handoff_read", new { thread_id = source, note_id = noteId });
+    string archivedPath = WriteRollout(home, fork, archived: true, forkedFrom: source, timestamp: atFork.GetProperty("updated_at").GetString()!,
+        metadataPadding: 5 * 1024 * 1024);
+    await SaveTopic(cli, home, source, noteId, "Later description", "Later body");
+    Task<string> pending;
+    using (var database = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = MemoryDatabase(home), Pooling = false }.ToString()))
+    {
+        database.Open();
+        using var writer = database.BeginTransaction(deferred: false);
+        pending = RunCli(cli, home, source, null, "memory", "delete", noteId);
+        Check(!pending.IsCompleted, "The topic archive must still be pending when the fork is unarchived.");
+        // Move the original rollout while the topic archive request is pending and cannot commit.
+        File.Move(archivedPath, Path.Combine(home, "sessions", Path.GetFileName(archivedPath)));
+        writer.Commit();
+    }
+    await pending;
+    Check((await mcp.Tool("handoff_topics", new { thread_id = source })).GetProperty("items").GetArrayLength() == 0
+        && MemoryScalar(home, "SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $id", fork) == 0,
+        "A CLI archive must hide the source topic in the Panel without depending on the unarchived fork's rollout.");
+    using var topics = JsonDocument.Parse(await RunCli(cli, home, fork, null, "memory", "topics"));
+    var copied = topics.RootElement;
+    Check(copied.GetArrayLength() == 1 && copied[0].GetProperty("id").GetString() == noteId
+        && copied[0].GetProperty("description").GetString() == "Fork-time description"
+        && await RunCli(cli, home, fork, null, "memory", "read", "--note", noteId) == atFork.GetProperty("markdown").GetString(),
+        "The unarchived large-header fork must inherit the source topic as of its birth.");
     await mcp.Finish();
 }
 
@@ -517,18 +708,29 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     const string snapshot = "Save this version for the archived fork";
     await SaveNote(cli, home, parent, snapshot);
     string snapshotUpdatedAt = NoteUpdatedAt(home, parent);
-    string forkPath = WriteRollout(home, fork, archived: true, forkedFrom: parent, timestamp: snapshotUpdatedAt);
+    const string noteId = "archive";
+    const string topicSnapshot = "Fork-time topic contents";
+    await SaveTopic(cli, home, parent, noteId, "Notes at fork creation", topicSnapshot);
+    var topic = await mcp.Tool("handoff_read", new { thread_id = parent, note_id = noteId });
+    string forkBirth = topic.GetProperty("updated_at").GetString()!;
+    string forkPath = WriteRollout(home, fork, archived: true, forkedFrom: parent, timestamp: forkBirth);
     await SaveNote(cli, home, parent, "Parent note updated after the fork");
+    await SaveTopic(cli, home, parent, noteId, "Later description", "Never inherited");
+    Check((await mcp.Tool("handoff_read", new { thread_id = fork, note_id = noteId })).GetProperty("body").GetString() == topicSnapshot,
+        "The archived fork must initialize the main and topic notes available when it was created.");
+    await RunCli(cli, home, parent, null, "memory", "delete", noteId);
+    Check(MemoryScalar(home, "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id AND archived = 1", parent) == 1,
+        "The source topic archive must stay in storage until deleted-thread cleanup.");
     await SaveNote(cli, home, deletedChild, "Deleted subagent's note");
     await SaveNote(cli, home, restored, "Restored after preview");
     await SaveNote(cli, home, archived, "Keep archived notes");
-    await RunCli(cli, home, parent, null, "memory", "read", "--thread", archived);
+    await RunCli(cli, home, parent, null, "memory", "read", "--note", "main", "--thread", archived);
     JsonElement archivePreview = await mcp.Tool("handoff_read", new { thread_id = archived });
     Check(archivePreview.GetProperty("summary").GetString() == "Keep archived notes"
         && archivePreview.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
         "Cross-thread reads and panel previews must leave the current note's self-read timestamp unset.");
     foreach (string id in new[] { parent, deletedChild, archived })
-        await RunCli(cli, home, id, null, "memory", "read");
+        await RunCli(cli, home, id, null, "memory", "read", "--note", "main");
     var archivedRead = (await mcp.Tool("handoff_read", new { thread_id = archived })).GetProperty("last_read_at");
     Check(archivedRead.ValueKind == JsonValueKind.String && archivedRead.GetDateTimeOffset().Offset == TimeSpan.Zero,
         "A self-read must expose a UTC timestamp to the panel.");
@@ -556,8 +758,6 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     var preview = await mcp.Tool("handoff_cleanup");
     Check(CleanupIds(preview).Order().SequenceEqual(new[] { parent, deletedChild, restored, searchOnly }.Order()),
         "Cleanup preview missed deleted thread state or selected an archived thread.");
-    var before = await mcp.Tool("handoff_read", new { thread_id = fork });
-    Check(before.GetProperty("summary").ValueKind == JsonValueKind.Null, "Cleanup preview must not initialize the surviving fork.");
 
     WriteRollout(home, restored, archived: true);
     var result = await mcp.Tool("handoff_cleanup", new { thread_ids = new[] { parent, deletedChild, restored, searchOnly, restored } });
@@ -568,17 +768,41 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     foreach (string id in new[] { parent, deletedChild })
     {
         var note = await mcp.Tool("handoff_read", new { thread_id = id });
-        Check(note.GetProperty("summary").ValueKind == JsonValueKind.Null && !note.GetProperty("note_available").GetBoolean(),
-            "Cleanup did not remove a deleted thread note.");
+        Check(note.GetProperty("summary").ValueKind == JsonValueKind.Null && !note.GetProperty("note_available").GetBoolean()
+            && MemoryScalar(home, """
+                SELECT (SELECT COUNT(*) FROM memory_revisions WHERE thread_id = $id)
+                    + (SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id)
+                    + (SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $id)
+                    + (SELECT COUNT(*) FROM memory_reads WHERE thread_id = $id)
+                """, id) == 0,
+            "Cleanup did not purge a deleted thread's notes and read timestamp.");
     }
+    await mcp.ExpectError("handoff_topics", new { thread_id = parent }, "thread_unavailable");
     var removedSelection = await mcp.Tool("handoff_list", new { selected_thread_id = parent });
     Check(!removedSelection.GetProperty("selected_available").GetBoolean(),
         "Refreshing must confirm that the cleaned-up main thread has no remaining note group.");
     var forkNote = await mcp.Tool("handoff_read", new { thread_id = fork });
+    var forkTopic = await mcp.Tool("handoff_read", new { thread_id = fork, note_id = noteId });
     Check(forkNote.GetProperty("summary").GetString() == snapshot
         && forkNote.GetProperty("updated_at").GetString() == snapshotUpdatedAt
-        && forkNote.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
-        "Cleanup must copy a surviving fork's note as of fork time while leaving its read timestamp unset.");
+        && forkNote.GetProperty("last_read_at").ValueKind == JsonValueKind.Null
+        && forkTopic.GetProperty("body").GetString() == topicSnapshot,
+        "Cleanup must leave the archived fork's already initialized notes intact.");
+
+    // The original rollout of this fork did not exist until after source cleanup.
+    string lateFork = NewId();
+    WriteRollout(home, lateFork, forkedFrom: parent, timestamp: forkBirth);
+    Check(!(await mcp.Tool("handoff_read", new { thread_id = lateFork })).GetProperty("note_available").GetBoolean()
+        && (await mcp.Tool("handoff_topics", new { thread_id = lateFork })).GetProperty("items").GetArrayLength() == 0,
+        "A late fork of a purged thread must initialize without the source notes.");
+    string afterCleanup = NewId();
+    WriteRollout(home, afterCleanup, forkedFrom: parent, timestamp: DateTime.UtcNow.ToString("O"));
+    Check(!(await mcp.Tool("handoff_read", new { thread_id = afterCleanup })).GetProperty("note_available").GetBoolean()
+        && (await mcp.Tool("handoff_topics", new { thread_id = afterCleanup })).GetProperty("items").GetArrayLength() == 0,
+        "A fork born after cleanup must start without the cleaned source notes.");
+    string unverifiedParent = NewId(), orphan = NewId();
+    WriteRollout(home, orphan, forkedFrom: unverifiedParent, timestamp: forkBirth);
+    await mcp.ExpectError("handoff_topics", new { thread_id = orphan }, "inheritance_unavailable");
     foreach (string id in new[] { archived, restored })
     {
         var note = await mcp.Tool("handoff_read", new { thread_id = id });
@@ -588,6 +812,18 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     Check(retainedRead.GetString() == archivedRead.GetString(),
         "Cleanup must preserve the read timestamp for an archived thread.");
     Check(!CleanupIds(await mcp.Tool("handoff_cleanup")).Any(), "Cleanup left deleted rollout search entries behind.");
+
+    string legacyHookThread = NewId();
+    Execute(MemoryDatabase(home), """
+        CREATE TABLE IF NOT EXISTS hook_diagnostics (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL,
+            timestamp_us INTEGER NOT NULL, event TEXT NOT NULL, window TEXT, details TEXT);
+        INSERT INTO hook_diagnostics (thread_id, timestamp_us, event) VALUES ($thread, 0, 'legacy event');
+        """, ("$thread", legacyHookThread));
+    Check(CleanupIds(await mcp.Tool("handoff_cleanup")).SequenceEqual([legacyHookThread]),
+        "Optional legacy hook rows must still appear in the cleanup preview for a deleted thread.");
+    await mcp.Tool("handoff_cleanup", new { thread_ids = new[] { legacyHookThread } });
+    Check(MemoryScalar(home, "SELECT COUNT(*) FROM hook_diagnostics WHERE thread_id = $id", legacyHookThread) == 0,
+        "Confirmed cleanup must remove a deleted thread's legacy hook data when the table is present.");
 
     string lateRead = NewId();
     string lateReadRollout = WriteRollout(home, lateRead);
@@ -599,7 +835,7 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     {
         state.Open();
         using var transaction = state.BeginTransaction(deferred: false);
-        using var reader = ChildProcess.Start(cli, home, ["memory", "read"], lateRead);
+        using var reader = ChildProcess.Start(cli, home, ["memory", "read", "--note", "main"], lateRead);
         reader.StandardInput.Close();
         var stdout = new char[lateReadNote.Length];
         using var readTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -608,14 +844,20 @@ static async Task VerifyCleanup(string home, string panel, string cli)
             "The note should be returned while the cleanup write transaction is open.");
         using var delete = state.CreateCommand();
         delete.Transaction = transaction;
-        delete.CommandText = "DELETE FROM memory_revisions WHERE thread_id = $id";
+        delete.CommandText = """
+            INSERT INTO cleared_threads (thread_id) VALUES ($id);
+            DELETE FROM memory_revisions WHERE thread_id = $id;
+            DELETE FROM topic_fork_initializations WHERE thread_id = $id;
+            DELETE FROM memory_reads WHERE thread_id = $id;
+            """;
         delete.Parameters.AddWithValue("$id", lateRead);
         delete.ExecuteNonQuery();
         transaction.Commit();
         await reader.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
         Check(reader.ExitCode == 0, "The completed read should still succeed after cleanup.");
     }
-    Check(!CleanupIds(await mcp.Tool("handoff_cleanup")).Contains(lateRead),
+    Check(MemoryScalar(home, "SELECT COUNT(*) FROM memory_reads WHERE thread_id = $id", lateRead) == 0
+        && !CleanupIds(await mcp.Tool("handoff_cleanup")).Contains(lateRead),
         "A completed read must not recreate metadata for a note removed by cleanup.");
 
     string attachedSource = NewId();
@@ -626,24 +868,46 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     WriteRollout(home, NewId(), archived: true, forkedFrom: attachedSource, attached: true);
     string unresolvedSource = NewId();
     string unresolvedPath = WriteRollout(home, unresolvedSource);
-    await SaveNote(cli, home, unresolvedSource, "Cannot safely delete an unresolved source");
+    await SaveNote(cli, home, unresolvedSource, "A damaged fork header does not prevent cleanup");
     File.Delete(unresolvedPath);
     string damaged = WriteRollout(home, NewId(), archived: true, forkedFrom: unresolvedSource);
     File.WriteAllText(damaged, "incomplete header");
     var kept = await mcp.Tool("handoff_cleanup", new { thread_ids = new[] { attachedSource, unresolvedSource } });
-    Check(!CleanupIds(kept).Any() && kept.GetProperty("deleted").GetInt32() == 0
+    Check(CleanupIds(kept).SequenceEqual([unresolvedSource]) && kept.GetProperty("deleted").GetInt32() > 0
         && !kept.TryGetProperty("skipped_thread_count", out _)
-        && kept.GetProperty("kept_thread_ids").EnumerateArray().Select(value => value.GetString()).Order()
-            .SequenceEqual(new[] { attachedSource, unresolvedSource }.Order()),
-        "A surviving attachment or unreadable fork relation must protect its source data.");
+        && kept.GetProperty("kept_thread_ids").EnumerateArray().Select(value => value.GetString()).SequenceEqual([attachedSource]),
+        "Cleanup must protect a verified attachment source and tolerate unreadable ordinary fork relations.");
     await mcp.Finish();
 
+}
+
+static async Task VerifySearchOnlyCleanup(string home, string panel, string cli)
+{
+    string thread = NewId();
+    string path = WriteRollout(home, thread, withMessage: true);
+    CreateThreadIndex(home);
+    await using var mcp = new McpClient(panel, home);
+    using var indexed = JsonDocument.Parse(await RunCli(cli, home, null, null,
+        "search", "Cache this message", "--rollout", path, "--since", "2026-01-01T00:00:00Z"));
+    Check(indexed.RootElement.GetProperty("items").GetArrayLength() == 1 && !File.Exists(MemoryDatabase(home)),
+        "The search-only fixture must have an index entry and no note database.");
+    File.Delete(path);
+
+    Check(CleanupIds(await mcp.Tool("handoff_cleanup")).SequenceEqual([thread]),
+        "Cleanup preview must include a deleted thread with only a search index entry.");
+    Check(CleanupIds(await mcp.Tool("handoff_cleanup", new { thread_ids = new[] { thread } })).SequenceEqual([thread])
+        && !CleanupIds(await mcp.Tool("handoff_cleanup")).Any(),
+        "Search-only cleanup must leave the thread absent from further previews.");
+    WriteRollout(home, thread);
+    await CheckClearedThreadRejectsTopicWrite(cli, home, thread);
+    await mcp.Finish();
 }
 
 static string NewId() => Guid.NewGuid().ToString("D");
 
 static string WriteRollout(string home, string id, bool archived = false, string? forkedFrom = null,
-    string timestamp = "2026-01-01T00:00:00Z", object? source = null, bool withMessage = false, bool attached = false)
+    string timestamp = "2026-01-01T00:00:00Z", object? source = null, bool withMessage = false, bool attached = false,
+    int metadataPadding = 0)
 {
     string directory = Path.Combine(home, archived ? "archived_sessions" : "sessions");
     Directory.CreateDirectory(directory);
@@ -653,6 +917,8 @@ static string WriteRollout(string home, string id, bool archived = false, string
         payload["forked_from_id"] = forkedFrom;
     if (attached)
         payload["attached_thread"] = true;
+    if (metadataPadding > 0)
+        payload["base_instructions"] = new { text = new string('x', metadataPadding) };
     File.WriteAllText(path, JsonSerializer.Serialize(new { type = "session_meta", timestamp, payload }) + "\n");
     if (withMessage)
         File.AppendAllText(path, """
@@ -700,12 +966,22 @@ static IEnumerable<string?> CleanupIds(JsonElement result)
 }
 
 static Task SaveNote(string cli, string home, string id, string note) =>
-    RunCli(cli, home, id, note, "memory", "write");
+    RunCli(cli, home, id, note, "memory", "write", "--note", "main");
+
+static Task SaveTopic(string cli, string home, string id, string noteId, string description, string body) =>
+    RunCli(cli, home, id, $"---\ndescription: {JsonSerializer.Serialize(description)}\n---\n{body}", "memory", "write", "--note", noteId);
 
 static string MemoryDatabase(string home) =>
     Path.Combine(home, "state", "plugins", "thread-memory", "handoff.sqlite3");
 
 static string NoteUpdatedAt(string home, string id)
+{
+    return DateTime.UnixEpoch.AddTicks(checked(MemoryScalar(home,
+        "SELECT updated_us FROM memory_revisions WHERE thread_id = $id ORDER BY revision DESC LIMIT 1", id) * 10))
+        .ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
+}
+
+static long MemoryScalar(string home, string sql, string id)
 {
     using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
     {
@@ -713,15 +989,28 @@ static string NoteUpdatedAt(string home, string id)
     }.ToString());
     connection.Open();
     using var command = connection.CreateCommand();
-    command.CommandText = "SELECT updated_us FROM memory_revisions WHERE thread_id = $id ORDER BY revision DESC LIMIT 1";
+    command.CommandText = sql;
     command.Parameters.AddWithValue("$id", id);
-    if (command.ExecuteScalar() is not long updatedUs)
-        throw new InvalidOperationException("The note update time was not persisted.");
-    return DateTime.UnixEpoch.AddTicks(checked(updatedUs * 10))
-        .ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
+    return command.ExecuteScalar() is long value ? value : throw new InvalidOperationException("Expected saved note data.");
 }
 
 static async Task<string> RunCli(string cli, string home, string? id, string? input, params string[] arguments)
+{
+    var (exitCode, stdout, stderr) = await InvokeCli(cli, home, id, input, arguments);
+    Check(exitCode == 0 && stderr.Length == 0, $"CLI fixture command failed: {stderr}");
+    return stdout;
+}
+
+static async Task CheckClearedThreadRejectsTopicWrite(string cli, string home, string id)
+{
+    var (exitCode, stdout, stderr) = await InvokeCli(cli, home, id, "---\ndescription: Old rollout\n---\n\nStale note",
+        "memory", "write", "--note", "stale");
+    Check(exitCode == 1 && stdout.Length == 0 && stderr.StartsWith("Failed [not_found]: ", StringComparison.Ordinal),
+        $"A reappearing rollout must leave a cleaned-up thread closed to new notes. CLI exit {exitCode}: {stderr}");
+}
+
+static async Task<(int ExitCode, string Stdout, string Stderr)> InvokeCli(string cli, string home, string? id, string? input,
+    params string[] arguments)
 {
     using var process = ChildProcess.Start(cli, home, arguments, id);
     process.StandardInput.Write(input);
@@ -738,8 +1027,7 @@ static async Task<string> RunCli(string cli, string home, string? id, string? in
         if (!process.HasExited)
             process.Kill(entireProcessTree: true);
     }
-    Check(process.ExitCode == 0 && (await error).Length == 0, $"CLI fixture command failed: {await error}");
-    return await output;
+    return (process.ExitCode, await output, await error);
 }
 
 static void Check(bool condition, string message)
@@ -814,8 +1102,16 @@ sealed class McpClient : IAsyncDisposable
     public async Task<JsonElement> Tool(string name, object? arguments = null)
     {
         var result = await Request("tools/call", new { name, arguments = arguments ?? new object() });
-        return result.TryGetProperty("structuredContent", out var value)
+        return !result.TryGetProperty("isError", out _) && result.TryGetProperty("structuredContent", out var value)
             ? value : throw new InvalidOperationException($"MCP tool {name} failed: {result}");
+    }
+
+    public async Task ExpectError(string name, object arguments, string code)
+    {
+        var result = await Request("tools/call", new { name, arguments });
+        if (!result.TryGetProperty("isError", out var error) || !error.GetBoolean()
+            || result.GetProperty("structuredContent").GetProperty("code").GetString() != code)
+            throw new InvalidOperationException($"Expected {code} from MCP tool {name}: {result}");
     }
 
     public async Task Finish()
