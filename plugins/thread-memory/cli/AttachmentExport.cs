@@ -22,7 +22,7 @@ internal static partial class HistoryMedia
     {
         double scale = args.One("--scale") is string ratio ? double.Parse(ratio, CultureInfo.InvariantCulture) : 1;
         int resolution = args.Integer("--max-resolution", DefaultResolution);
-        var requested = new List<string>();
+        var requested = new List<(string Token, string Id)>();
         int invalidIdCount = 0;
         var found = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         var targets = new Dictionary<HistoryRef, HashSet<string>>();
@@ -38,17 +38,17 @@ internal static partial class HistoryMedia
                 invalidIdCount++;
                 continue;
             }
-            if (reference.Kind != medium || reference.Index is null || reference.Start is not null ||
-                reference.ToString() != token)
+            if (reference.Kind != medium || reference.Index is null || reference.Start is not null)
             {
                 invalidIdCount++;
                 continue;
             }
-            requested.Add(token);
+            string id = reference.ToString();
+            requested.Add((token, id));
             var row = reference with { Kind = "record", Index = null };
             if (!targets.TryGetValue(row, out var ids))
                 targets.Add(row, ids = new(StringComparer.Ordinal));
-            ids.Add(token);
+            ids.Add(id);
         }
 
         bool image = medium == "image";
@@ -62,7 +62,7 @@ internal static partial class HistoryMedia
             rows = rows.ToArray();
         foreach (HistoryRow row in rows)
         {
-            var reference = new HistoryRef(row.Segment.Id, row.Line, row.Offset, row.Digest, "record", null);
+            var reference = HistoryRef.FromRow(row);
             var ids = targets[reference];
             foreach (HistoryAttachment item in Scan(row, medium))
             {
@@ -95,8 +95,10 @@ internal static partial class HistoryMedia
 
         var result = new JsonObject
         {
-            [image ? "images" : "attachments"] = new JsonArray(requested.Where(found.ContainsKey).Select(id => (JsonNode)found[id]).ToArray()),
-            ["unknown_ids"] = new JsonArray(requested.Where(id => !found.ContainsKey(id)).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
+            [image ? "images" : "attachments"] = new JsonArray(requested.Select(item => item.Id)
+                .Distinct(StringComparer.Ordinal).Where(found.ContainsKey).Select(id => (JsonNode)found[id]).ToArray()),
+            ["unknown_ids"] = new JsonArray(requested.Where(item => !found.ContainsKey(item.Id))
+                .Select(item => (JsonNode?)JsonValue.Create(item.Token)).ToArray()),
         };
         if (invalidIdCount != 0)
             result["invalid_id_count"] = invalidIdCount;

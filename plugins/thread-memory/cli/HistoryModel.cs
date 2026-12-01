@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -20,47 +19,7 @@ internal sealed record HistoryRow(
     internal string Cursor => FormattableString.Invariant($"{Segment.Id}:{Line}");
 
     internal string Ref(string kind = "record", int? index = null, int? start = null, int? end = null) =>
-        new HistoryRef(Segment.Id, Line, Offset, Digest, kind, index, start, end).ToString();
-}
-
-internal sealed record HistoryRef(
-    string SegmentId, long Line, long Offset, string Digest, string Kind, int? Index,
-    int? Start = null, int? End = null)
-{
-    public override string ToString()
-    {
-        string head = FormattableString.Invariant($"r1:{SegmentId}:{Line:x}:{Offset:x}:{Digest}:{Kind}");
-        if (Index is null && Start is null)
-            return head;
-        string indexed = FormattableString.Invariant($"{head}:{Index ?? -1}");
-        return Start is null ? indexed : FormattableString.Invariant($"{indexed}:{Start}:{End}");
-    }
-
-    internal static HistoryRef Parse(string token)
-    {
-        string[] parts = token.Split(':');
-        if (parts.Length is < 6 or > 9 or 8 || parts[0] != "r1" ||
-            parts[1].Length != 16 || parts[1].AsSpan().ContainsAnyExcept("0123456789abcdef") ||
-            parts[4].Length != 24 || parts[4].AsSpan().ContainsAnyExcept("0123456789abcdef") || parts[5].Length == 0 ||
-            !long.TryParse(parts[2], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out long line) ||
-            !long.TryParse(parts[3], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out long offset) ||
-            line < 1 || offset < 0)
-            throw new CliInputException("Invalid record reference. Request a fresh reference.");
-
-        int? index = null;
-        if (parts.Length >= 7)
-        {
-            if (!int.TryParse(parts[6], CultureInfo.InvariantCulture, out int parsed) || parsed < -1)
-                throw new CliInputException("Invalid record field reference.");
-            index = parsed == -1 ? null : parsed;
-        }
-        if (parts.Length != 9)
-            return new HistoryRef(parts[1], line, offset, parts[4], parts[5], index);
-        if (!int.TryParse(parts[7], CultureInfo.InvariantCulture, out int start) ||
-            !int.TryParse(parts[8], CultureInfo.InvariantCulture, out int end) || start < 0 || end < start)
-            throw new CliInputException("Invalid record reference character range.");
-        return new HistoryRef(parts[1], line, offset, parts[4], parts[5], index, start, end);
-    }
+        HistoryRef.FromRow(this, kind, index, start, end).ToString();
 }
 
 internal static class HistoryJson

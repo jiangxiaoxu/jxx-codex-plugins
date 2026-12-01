@@ -106,11 +106,23 @@ internal static partial class HistoryMedia
 
     private static JsonObject Catalog(CliOptions args, HistorySource source)
     {
+        const string InvalidCursor = "Attachment cursor is outside the selected rollout scope.";
         bool attachments = args.Command == "attachments";
         string? media = attachments ? args.One("--media") : "image";
         string? kind = args.One("--kind");
         HashSet<string> roles = args.Many("--role").ToHashSet(StringComparer.Ordinal);
         string? cursor = args.One("--cursor");
+        if (cursor is not null)
+        {
+            try
+            {
+                cursor = HistoryRef.Parse(cursor).ToString();
+            }
+            catch (CliInputException)
+            {
+                throw new CliInputException(InvalidCursor);
+            }
+        }
         int limit = args.Integer("--limit", 20, minimum: 1, maximum: int.MaxValue);
         var items = new JsonArray();
         string? last = null;
@@ -131,7 +143,7 @@ internal static partial class HistoryMedia
             items.Add((JsonNode)item.Public(attachments));
         }
         if (cursor is not null)
-            throw new CliInputException("Attachment cursor is outside the selected rollout scope.");
+            throw new CliInputException(InvalidCursor);
         return new() { ["items"] = items, ["next_cursor"] = null };
     }
 

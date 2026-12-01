@@ -376,11 +376,11 @@ internal static class HistoryRecords
         RecordProjection.View view)
     {
         var fields = RecordProjection.Readable(view.Fields);
-        if (reference.ToString() == row.Ref() && reference.Kind == "record")
+        if (reference.Kind == "record" && reference == HistoryRef.FromRow(row))
             return fields;
         if (reference.Kind is "field" or "hit" && reference.Index is int index
             && reference.Start is int start && reference.End is int end
-            && reference.ToString() == row.Ref(reference.Kind, index, start, end))
+            && reference == HistoryRef.FromRow(row, reference.Kind, index, start, end))
         {
             foreach (var field in fields)
                 if (field.Index == index && end <= RecordProjection.CharacterCount(field.Text))
