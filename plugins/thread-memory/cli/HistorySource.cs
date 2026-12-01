@@ -689,28 +689,22 @@ internal sealed class HistorySource
                 continue;
             long[] lines = targets.Select(group => group.Key).Order().ToArray();
             using var index = OpenIndex(build: false, throughLine: lines[^1]);
-            if (index is null)
-            {
-                foreach (var row in Scan(segment, 0, last: lines[^1], selectedLines: lines.ToHashSet()))
-                {
-                    if (targets[row.Line].Any(reference => row.Digest == reference.Digest && row.Offset == reference.Offset))
-                        yield return row;
-                }
-                continue;
-            }
-
             try
             {
-                var scope = new Scope(null, null, "all", lines[0], lines[^1], null, null, null);
-                foreach (var row in IndexedRows(index, scope, fingerprint: true, exactLines: lines))
+                var candidates = index is null
+                    ? Scan(segment, 0, last: lines[^1], selectedLines: lines.ToHashSet())
+                    : IndexedRows(index, new Scope(null, null, "all", lines[0], lines[^1], null, null, null),
+                        fingerprint: true, exactLines: lines);
+                foreach (var row in candidates)
                 {
-                    if (targets[row.Line].Any(reference => row.Digest == reference.Digest && row.Offset == reference.Offset))
+                    string proof = HistoryRef.ComputeProof(row.Offset, row.Digest);
+                    if (targets[row.Line].Any(reference => reference.Proof == proof))
                         yield return row;
                 }
             }
             finally
             {
-                index.Verify();
+                index?.Verify();
             }
         }
     }

@@ -1,3 +1,4 @@
+#:include legacy-reference.cs
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -174,6 +175,11 @@ async Task IndexedHistory()
         "The open window did not start after the last compaction.");
     JsonElement recent = await Query(thread, ["transcript", "--last", "2", "--limit", "1"]);
     ExpectLines(recent, 5, 7);
+    JsonElement message = Item(recent);
+    string canonicalPath = message.GetProperty("path").GetString()!;
+    string transcriptRef = message.GetProperty("ref").GetString()!;
+    string legacyTranscriptRef = LegacyReference.Create(canonicalPath, 5, "transcript", home);
+    Require(LegacyReference.IsCompact(transcriptRef, 36), "Transcript did not emit a compact reference.");
     Require(recent.GetProperty("next_cursor").ValueKind == JsonValueKind.Null,
         "Transcript tail mode does not produce a continuation cursor.");
     ExpectLines(await Query(thread, ["transcript", "--phase", "final", "--role", "user"]));
@@ -187,8 +193,17 @@ async Task IndexedHistory()
     Require(read.GetProperty("line").GetInt64() == 5 &&
         read.GetProperty("fields")[0].GetProperty("text").GetString() == target[..1000],
         "A reference from stdin should reopen its record after append with a 1000-character excerpt.");
+    JsonElement modernMessage = await Query(thread, ["read", "--ref", transcriptRef]);
+    JsonElement legacyMessage = await Query(thread, ["read", "--ref", legacyTranscriptRef]);
+    Require(JsonElement.DeepEquals(legacyMessage, modernMessage) &&
+        Item(legacyMessage).GetProperty("ref").GetString() == transcriptRef,
+        "A legacy transcript reference did not reopen the same message with a compact ref after append.");
     JsonElement tailHit = Item(await Query(thread, ["search", "end of target", "--window", "9"]));
     string tailRef = tailHit.GetProperty("ref").GetString()!;
+    string legacyTailRef = LegacyReference.Create(canonicalPath, 5, "hit", home,
+        tailHit.GetProperty("field_index").GetInt32(), tailHit.GetProperty("match_start").GetInt32(),
+        tailHit.GetProperty("match_end").GetInt32());
+    Require(LegacyReference.IsCompact(tailRef, 42), "Search did not emit a compact reference for its hit range.");
     int totalChars = target.EnumerateRunes().Count();
     int tailOffset = totalChars - 1000;
     JsonElement expanded = Item(await Query(thread, ["read", "--ref", tailRef]));
@@ -198,6 +213,8 @@ async Task IndexedHistory()
         "A reference for a hit near the end should reopen the last 1000 characters.");
     Require(expanded.GetProperty("text_truncated").GetBoolean(),
         "An automatic excerpt that reaches the end but omits the prefix must report truncation.");
+    Require(JsonElement.DeepEquals(Item(await Query(thread, ["read", "--ref", legacyTailRef])), expanded),
+        "A legacy hit reference did not reopen the same field and match range with a compact ref.");
 
     JsonElement full = Item(await Query(thread, ["read", "--ref", tailRef, "--max-chars", "1500"]));
     Require(!full.GetProperty("text_truncated").GetBoolean() &&
@@ -209,6 +226,9 @@ async Task IndexedHistory()
     Require(!slice.GetProperty("text_truncated").GetBoolean() &&
         slice.GetProperty("fields")[0].GetProperty("text").GetString() == target[tailOffset..],
         "A complete explicit slice must not report truncation just because it omitted the prefix.");
+    Require(JsonElement.DeepEquals(Item(await Query(thread,
+        ["read", "--ref", legacyTailRef, "--chars", tailRange])), slice),
+        "A legacy hit reference did not preserve explicit slice behavior.");
     string fieldRef = Item(await Query(thread, ["read", "--lines", "5:5", "--field-index", "0", "--chars", "0:6"]))
         .GetProperty("ref").GetString()!;
     JsonElement reopenedSlice = Item(await Query(thread, ["read", "--ref", fieldRef]));
@@ -218,15 +238,26 @@ async Task IndexedHistory()
         reopenedField.GetProperty("text_offset").GetInt32() == 0 &&
         reopenedField.GetProperty("text_total_chars").GetInt32() == totalChars,
         "A reopened field ref must distinguish a complete slice from complete field coverage.");
+    string legacyFieldRef = LegacyReference.Create(canonicalPath, 5, "field", home, 0, 0, 6);
+    Require(JsonElement.DeepEquals(Item(await Query(thread, ["read", "--ref", legacyFieldRef])), reopenedSlice),
+        "A legacy field reference did not preserve its saved character slice.");
     JsonElement clipped = Item(await Query(thread, ["read", "--ref", tailRef, "--chars", tailRange, "--budget-chars", "999"]));
     Require(clipped.GetProperty("text_truncated").GetBoolean() &&
         clipped.GetProperty("fields")[0].GetProperty("text").GetString() == target[tailOffset..^2],
         "An explicit slice larger than the page budget must report truncation.");
     ExpectLines(await Query(thread, ["transcript", "--window", "current", "--last", "2"]), 7, 8);
 
+    string firstMessage = records[1];
+    records[1] = firstMessage.Insert(firstMessage.Length - 1, " ");
+    File.WriteAllText(path, string.Concat(records), utf8);
+    await ExpectError(thread, ["read", "--ref", tailRef], "invalid_input");
+    await ExpectError(thread, ["read", "--ref", legacyTailRef], "invalid_input");
+
+    records[1] = firstMessage;
     records[4] = Message(5, "rewritten");
     File.WriteAllText(path, string.Concat(records), utf8);
     await ExpectError(thread, ["read", "--ref", reference], "invalid_input");
+    await ExpectError(thread, ["read", "--ref", legacyTailRef], "invalid_input");
 }
 
 async Task UnicodeSearch()
@@ -416,17 +447,36 @@ async Task ToolDetails()
     }
 
     string inputId = Item(metadata).GetProperty("input_id").GetString()!;
-    JsonElement value = (await Query(thread, ["tool-input", "--id", "-", "--pointer", "/arguments/nested"],
-        inputId + "\n")).GetProperty("value");
+    string canonicalPath = Item(metadata).GetProperty("path").GetString()!;
+    string legacyInputId = LegacyReference.Create(canonicalPath, 2, "input");
+    Require(LegacyReference.IsCompact(inputId, 36), "Tool metadata did not emit a compact input ID.");
+    JsonElement input = await Query(thread, ["tool-input", "--id", "-", "--pointer", "/arguments/nested"], inputId + "\n");
+    JsonElement value = input.GetProperty("value");
     Require(value.GetArrayLength() == 3 && value[0].GetBoolean() &&
         value[1].GetString() == "\u6821\u9a8c" && value[2].GetInt32() == 3,
         "The tool input pointer did not preserve JSON value types.");
+    Require(JsonElement.DeepEquals(await Query(thread,
+        ["tool-input", "--id", legacyInputId, "--pointer", "/arguments/nested"]), input),
+        "A legacy tool input ID did not return the same pointer value with a compact ID.");
     string outputId = Item(metadata, 1).GetProperty("output_id").GetString()!;
+    string legacyOutputId = LegacyReference.Create(canonicalPath, 3, "output");
+    Require(LegacyReference.IsCompact(outputId, 36), "Tool metadata did not emit a compact output ID.");
     JsonElement details = await Query(thread, ["tool-output", "--id", "-", "--lines", "2:2"], outputId + "\n");
     Require(details.GetProperty("items").GetArrayLength() == 1 &&
         Item(details).GetProperty("text").GetString() == outputLine + "\n" &&
         details.GetProperty("next_cursor").ValueKind == JsonValueKind.Null,
         "The direct tool output range returned the wrong line.");
+    Require(JsonElement.DeepEquals(await Query(thread, ["tool-output", "--id", legacyOutputId, "--lines", "2:2"]), details),
+        "A legacy tool output ID did not return the same line range with a compact ID.");
+
+    JsonElement firstPage = await Query(thread, ["tool-output", "--id", outputId, "--lines", "3", "--budget-chars", "5"]);
+    string cursor = firstPage.GetProperty("next_cursor").GetString()!;
+    string legacyCursor = $"t.{legacyOutputId.Replace(':', '.')}.3.0.5.0.5";
+    JsonElement secondPage = await Query(thread, ["tool-output", "--cursor", cursor]);
+    JsonElement legacySecondPage = await Query(thread, ["tool-output", "--cursor", legacyCursor]);
+    Require(JsonElement.DeepEquals(legacySecondPage, secondPage) &&
+        secondPage.GetProperty("next_cursor").GetString()!.StartsWith($"t.{outputId}.", StringComparison.Ordinal),
+        "A legacy tool cursor did not resume the same page and issue a cursor with a compact ID.");
 }
 
 async Task CompactionRecovery()

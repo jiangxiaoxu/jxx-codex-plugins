@@ -188,11 +188,11 @@ internal static partial class HistoryTools
         if (pointer is not null && args.Has("--lines"))
             throw new CliInputException("--pointer and --lines are mutually exclusive");
 
-        string id = cursor?.Id ?? args.Require("--id");
+        string requestedId = cursor?.Id ?? args.Require("--id");
         HistoryRef target;
         try
         {
-            target = HistoryRef.Parse(id);
+            target = HistoryRef.Parse(requestedId);
         }
         catch (CliInputException)
         {
@@ -208,6 +208,7 @@ internal static partial class HistoryTools
                 ? $"tool {direction} ID is stale or outside the selected rollout scope"
                 : $"tool {direction} cursor is stale: rollout record changed");
 
+        string id = target.ToString();
         JsonObject result = RecordProjection.Location(row);
         result["kind"] = row.Type;
         result["item_type"] = record.Type;

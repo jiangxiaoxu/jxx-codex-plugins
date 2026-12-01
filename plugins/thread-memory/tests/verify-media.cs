@@ -1,3 +1,4 @@
+#:include legacy-reference.cs
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -43,7 +44,7 @@ try
     await Check("typed JPEG data stays hidden while local paths remain visible", TypedImageRedaction);
     await Check("raw signatures export to files while malformed URLs stay private", MalformedMedia);
     await Check("legacy user attachments honor complete image order", LegacyImageOrder);
-    await Check("stdin selectors export local and inline attachments", SelectAttachments);
+    await Check("compact and legacy selectors page and export attachments", SelectAttachments);
     await Check("search and original image export work without the imaging DLL", WithoutImagingLibrary);
     Console.WriteLine($"Passed {passed}/{ScenarioCount} media scenarios.");
     return passed == ScenarioCount ? 0 : 1;
@@ -219,20 +220,42 @@ async Task SelectAttachments()
         }));
 
     JsonElement transcript = await Query(["transcript"]);
-    string reference = One(transcript, "items").GetProperty("ref").GetString()!;
+    JsonElement message = One(transcript, "items");
+    string canonicalPath = message.GetProperty("path").GetString()!;
+    string reference = message.GetProperty("ref").GetString()!;
+    string legacyReference = LegacyReference.Create(canonicalPath, 2, "transcript", home);
     JsonElement catalog = await Query(["attachments", "--ref", "-"], reference + "\n");
+    Require(JsonElement.DeepEquals(await Query(["attachments", "--ref", legacyReference]), catalog),
+        "A legacy transcript reference returned a different attachment catalog.");
+    string legacyRecordReference = LegacyReference.Create(canonicalPath, 2, "record", home);
+    Require(JsonElement.DeepEquals(await Query(["attachments", "--ref", legacyRecordReference]), catalog),
+        "A legacy record reference did not list the attachments on its record.");
     string inlineId = Ids(catalog, "image", "image_id").Single();
     string audioId = Ids(catalog, "audio", "attachment_id").Single();
+    string legacyInlineId = LegacyReference.Create(canonicalPath, 2, "image", home, 0);
+    string legacyAudioId = LegacyReference.Create(canonicalPath, 2, "audio", home, 0);
+    Require(LegacyReference.IsCompact(inlineId, 37) && LegacyReference.IsCompact(audioId, 37),
+        "The catalog did not emit compact image and audio IDs.");
     JsonElement localCatalog = await Query(["images", "--kind", "local"]);
     string localId = One(localCatalog, "items").GetProperty("image_id").GetString()!;
 
+    JsonElement firstPage = await Query(["attachments", "--limit", "1"]);
+    Require(firstPage.GetProperty("next_cursor").GetString() == inlineId,
+        "The first attachment page did not emit its compact image ID as a cursor.");
+    JsonElement secondPage = await Query(["attachments", "--limit", "1", "--cursor", inlineId]);
+    Require(JsonElement.DeepEquals(await Query(["attachments", "--limit", "1", "--cursor", legacyInlineId]), secondPage) &&
+        secondPage.GetProperty("next_cursor").GetString() == audioId,
+        "A legacy attachment cursor did not resume the same page and issue a compact cursor.");
+
     string destination = Path.Combine(home, "selected");
     JsonElement report = await Query(["export-image", "--id", "-", "--max-resolution", "4",
-        "--output-dir", destination], $"{localId}\n{inlineId}\n");
-    Require(report.GetProperty("unknown_ids").GetArrayLength() == 0, "Selected image ID was not resolved.");
+        "--output-dir", destination], $"{localId}\n{legacyInlineId}\n{inlineId}\n");
+    Require(!report.TryGetProperty("invalid_id_count", out _) &&
+        report.GetProperty("unknown_ids").GetArrayLength() == 0, "Selected image ID was not resolved.");
     JsonElement images = report.GetProperty("images");
-    Require(images.GetArrayLength() == 2 && images[0].GetProperty("resolved_path").GetString() == local,
-        "The selected local and inline images were not returned in input order.");
+    Require(images.GetArrayLength() == 2 && images[0].GetProperty("resolved_path").GetString() == local &&
+        images[1].GetProperty("image_id").GetString() == inlineId && Directory.EnumerateFiles(destination).Count() == 3,
+        "Mixed legacy and compact selectors did not return one image per attachment in input order.");
     Require(File.ReadAllBytes(images[1].GetProperty("embedded_file").GetString()!).AsSpan().SequenceEqual(imageBytes),
         "Export changed the inline image bytes.");
     foreach (JsonElement image in images.EnumerateArray())
@@ -257,9 +280,11 @@ async Task SelectAttachments()
         File.ReadAllBytes(firstEmbedded).AsSpan().SequenceEqual(imageBytes),
         "Repeating an export reused or changed previous output files.");
 
-    JsonElement audio = await Query(["export-audio", "--id", "-", "--output-dir", destination], audioId + "\n");
-    Require(File.ReadAllBytes(One(audio, "attachments").GetProperty("audio_file").GetString()!).AsSpan().SequenceEqual(audioBytes),
-        "Export changed the inline audio bytes.");
+    JsonElement audio = One(await Query(["export-audio", "--id", "-", "--output-dir", destination],
+        legacyAudioId + "\n"), "attachments");
+    Require(audio.GetProperty("attachment_id").GetString() == audioId &&
+        File.ReadAllBytes(audio.GetProperty("audio_file").GetString()!).AsSpan().SequenceEqual(audioBytes),
+        "Export with a legacy audio ID changed the inline bytes or omitted the compact ID.");
 }
 
 async Task WithoutImagingLibrary()

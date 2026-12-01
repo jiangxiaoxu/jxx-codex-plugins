@@ -260,7 +260,9 @@ Use the source segment and line number from the result to cite or revisit a reco
 
 ## Record references
 
-`search`, `read`, and JSON `transcript` put an opaque `ref` on each item. `inventory` puts one in each group's `example`. Pass a ref to `read --ref REF` with the same rollout source to reopen a record, a selected field, or a transcript message. `read --ref` returns text in `.items[].fields[].text` for all these sources. A ref checks the raw JSONL record bytes excluding the final line terminator and the working directory used to resolve attachments. Changes to the record or its working directory can make a ref stale. Use `images --ref REF` or `attachments --ref REF` to list media on that exact record. For a transcript ref, the lookup follows the transcript message's visible attachment projection. A related tool call or attachment on another record requires its own ref or a scoped catalog query.
+`search`, `read`, and JSON `transcript` put an opaque `ref` on each item. `inventory` puts one in each group's `example`. Pass a ref to `read --ref REF` with the same rollout source to reopen a record, a selected field, or a transcript message. `read --ref` returns text in `.items[].fields[].text` for all these sources. It locates the rollout segment and physical line, then verifies the byte offset, the raw JSONL record excluding its final line terminator, and the working directory used to resolve attachments. Use `images --ref REF` or `attachments --ref REF` to list media on that exact record. For a transcript ref, the lookup follows the transcript message's visible attachment projection. A related tool call or attachment on another record requires its own ref or a scoped catalog query.
+
+New refs, tool IDs, and attachment IDs use the compact `r2_` format. Saved native `r1:` values still work with the same source, including tool detail cursors and media catalog cursors containing an old ID. Successful replies emit the compact form, so use the returned value when saving or paging again.
 
 Use `--ref -` to pipe one ref from `jq -er`. Record scope selectors such as `--window`, `--turn`, `--since`, `--until`, `--segment`, and `--lines` are replaced by the ref. Get a fresh ref if the underlying record is rewritten or no longer resolves under the selected source.
 
@@ -274,7 +276,7 @@ The tool projections in `search`, its surrounding records, and `read` include so
 
 `tool-input` and `tool-output` select payload lines with `--lines`. On `read`, the same option selects physical JSONL lines. The character budget applies to both payload line counts and ranges. A long line can span multiple pages.
 
-Tool detail cursors carry the ID, line selection, and budget. They check the selected record's raw JSONL bytes excluding its final line terminator. Appending later records preserves a cursor. If editing the record invalidates the cursor, start a fresh read. For large payloads, write pages to separate files with `--output NEW_PATH` or [check for a fragment across pages](../plugins/thread-memory/skills/thread-memory/references/manual.md#find-a-fragment-across-pages).
+Tool detail cursors carry the ID, line selection, and budget. They use the same position and record checks as refs. Appending later records preserves a cursor. If editing the record invalidates the cursor, start a fresh read. For large payloads, write pages to separate files with `--output NEW_PATH` or [check for a fragment across pages](../plugins/thread-memory/skills/thread-memory/references/manual.md#find-a-fragment-across-pages).
 
 [`--pointer`](../plugins/thread-memory/skills/thread-memory/references/manual.md#read-a-structured-value) reads a typed `.value` from the supported JSON fields. Embedded media, encrypted content, and internal fields are excluded. Use the image commands for image blocks.
 

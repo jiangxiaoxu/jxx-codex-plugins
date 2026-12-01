@@ -112,7 +112,7 @@ internal static partial class HistoryChat
     public static (JsonObject Message, IReadOnlyList<int> AttachmentIndices) VerifyReference(HistoryRow row, HistoryRef reference)
     {
         var message = Project(row, out var indices);
-        if (message is null || row.Ref("transcript") != reference.ToString())
+        if (message is null || reference != HistoryRef.FromRow(row, "transcript"))
             throw new CliInputException("rollout reference is stale or no longer matches the selected view");
         return (message, indices);
     }
