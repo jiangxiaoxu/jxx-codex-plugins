@@ -105,7 +105,8 @@ async Task VerifyBounds(string home)
 
     string prefix = Heading + new string('x', Limit - Encoding.UTF8.GetByteCount(Heading + TruncationMarker) - 1);
     string saved = prefix + TruncationMarker;
-    string written = await Query(home, thread, ["write", "--note", "main"], stdin: prefix + Multibyte + new string('x', 70_000));
+    string written = await Query(home, thread, ["write", "--note", "main"],
+        stdin: prefix + Multibyte + new string('x', 70_000), expectedExit: 3);
     AssertSaved(written, saved, truncated: true);
     Require(Encoding.UTF8.GetByteCount(saved) == Limit - 1, "The fixture did not cross the limit inside a UTF-8 character.");
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
@@ -132,7 +133,16 @@ async Task VerifyBounds(string home)
     }
 
     string marker = TruncationMarker.TrimStart();
-    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: longSpaces + Multibyte), marker, truncated: true);
+    string original = longSpaces + Multibyte;
+    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: original, expectedExit: 3), marker, truncated: true);
+    AssertRead(await Query(home, thread, ["read", "--note", "main"]), marker);
+    string condensed = original.TrimStart();
+    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: condensed), condensed);
+    AssertRead(await Query(home, thread, ["read", "--note", "main"]), Multibyte);
+
+    CliResult brokenPipe = await Invoke(home, thread, ["write", "--note", "main"], original, closeStdout: true);
+    Require(brokenPipe.ExitCode == 141 && brokenPipe.Stderr.Length == 0,
+        $"A closed receipt pipe should exit quietly with 141, got {brokenPipe.ExitCode}: {brokenPipe.Stderr}");
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), marker);
 }
 
@@ -214,19 +224,22 @@ async Task VerifyTopics(string home)
 
     string prefix = updated + new string('x', Limit - Encoding.UTF8.GetByteCount(updated + TruncationMarker) - 1);
     string truncated = prefix + TruncationMarker;
-    string truncatedReceipt = await Query(home, thread, update, stdin: prefix + "界" + new string('x', 70_000));
+    string originalTopic = prefix + "界" + new string('x', 70_000) + "\nRecord the handoff.";
+    string truncatedReceipt = await Query(home, thread, update, stdin: originalTopic, expectedExit: 3);
     AssertSaved(truncatedReceipt, truncated, truncated: true, id: selectedId, action: "updated");
     string savedTopic = await Query(home, thread, ["read", "--note", selectedId]);
     AssertRead(savedTopic, truncated);
     AssertTopics(await Query(home, thread, ["topics"]), (selectedId, UpdatedDescription), ("second", secondDescription));
-    await AssertTopicSaved(home, thread, selectedId, savedTopic, created: false);
+    string condensed = Topic(UpdatedDescription, originalTopic.Split('\n')[^1]);
+    await AssertTopicSaved(home, thread, selectedId, condensed, created: false);
+    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), condensed);
 
     const string HeaderStart = "---\ndescription: ";
     const string ClosingFence = "\n---";
     int descriptionBytes = Limit - Encoding.UTF8.GetByteCount(HeaderStart + ClosingFence);
     string nearLimitDescription = new string('x', descriptionBytes - 4);
     string nearLimitHeader = HeaderStart + nearLimitDescription + ClosingFence + "\n";
-    string nearLimitReceipt = await Query(home, thread, update, stdin: nearLimitHeader + "The body cannot fit.");
+    string nearLimitReceipt = await Query(home, thread, update, stdin: nearLimitHeader + "The body cannot fit.", expectedExit: 3);
     string nearLimitSaved = await Query(home, thread, ["read", "--note", selectedId]);
     Require(nearLimitSaved.StartsWith(nearLimitHeader, StringComparison.Ordinal) &&
         Encoding.UTF8.GetByteCount(nearLimitSaved) <= Limit, "A valid topic header must be preserved when there is no room for the marker.");
@@ -235,7 +248,7 @@ async Task VerifyTopics(string home)
 
     string limitDescription = new string('x', descriptionBytes);
     string headerAtLimit = HeaderStart + limitDescription + ClosingFence;
-    string atLimitReceipt = await Query(home, thread, update, stdin: headerAtLimit + "\r\nBody");
+    string atLimitReceipt = await Query(home, thread, update, stdin: headerAtLimit + "\r\nBody", expectedExit: 3);
     AssertSaved(atLimitReceipt, headerAtLimit, truncated: true, id: selectedId, action: "updated");
     AssertRead(await Query(home, thread, ["read", "--note", selectedId]), headerAtLimit);
     AssertTopics(await Query(home, thread, ["topics"]), (selectedId, limitDescription), ("second", secondDescription));
@@ -246,7 +259,7 @@ async Task VerifyTopics(string home)
 
     const string EscapedPrefix = "Quoted \"title\", \\path, and 目录 ";
     string longDescription = EscapedPrefix + new string('界', Limit / 3);
-    string longReceipt = await Query(home, thread, update, stdin: Topic(longDescription, "Body after the long description."));
+    string longReceipt = await Query(home, thread, update, stdin: Topic(longDescription, "Body after the long description."), expectedExit: 3);
     string shortened = await Query(home, thread, ["read", "--note", selectedId]);
     Require(Encoding.UTF8.GetByteCount(shortened) <= Limit, "A topic with an oversized header must still fit the save limit.");
     AssertSaved(longReceipt, shortened, truncated: true, id: selectedId, action: "updated");
@@ -264,7 +277,7 @@ async Task VerifyTopics(string home)
     string escapedInput = Topic(escapedDescription, OriginalBody);
     Require(Encoding.UTF8.GetByteCount(escapedInput) - Encoding.UTF8.GetByteCount(OriginalBody) > Limit,
         "The JSON-escaped header fixture must exceed the save limit before re-encoding.");
-    string reencodedReceipt = await Query(home, thread, update, stdin: escapedInput);
+    string reencodedReceipt = await Query(home, thread, update, stdin: escapedInput, expectedExit: 3);
     string reencoded = await Query(home, thread, ["read", "--note", selectedId]);
     Require(reencoded.EndsWith(OriginalBody + TruncationMarker, StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(reencoded) <= Limit,
         "A re-encoded topic header must leave the original body intact when it fits.");
@@ -601,14 +614,16 @@ static void AssertSaved(string result, string expected, bool truncated = false, 
     Require(result == receipt + '\n', $"Unexpected single-line save receipt for note '{id}': {result}");
 }
 
-async Task<string> Query(string home, string thread, string[] arguments, string? stdin = null)
+async Task<string> Query(string home, string thread, string[] arguments, string? stdin = null, int expectedExit = 0)
 {
     CliResult result = await Invoke(home, thread, arguments, stdin);
-    Require(result.ExitCode == 0 && result.Stderr.Length == 0, $"memory {string.Join(' ', arguments)} failed with exit {result.ExitCode}: {result.Stderr}");
+    Require(result.ExitCode == expectedExit && result.Stderr.Length == 0,
+        $"memory {string.Join(' ', arguments)} expected exit {expectedExit}, got {result.ExitCode}: {result.Stderr}");
     return result.Stdout;
 }
 
-async Task<CliResult> Invoke(string home, string thread, string[] arguments, string? stdin, byte[]? rawInput = null)
+async Task<CliResult> Invoke(string home, string thread, string[] arguments, string? stdin, byte[]? rawInput = null,
+    bool closeStdout = false)
 {
     var utf8 = new UTF8Encoding(false, true);
     var start = new ProcessStartInfo(cli)
@@ -626,7 +641,11 @@ async Task<CliResult> Invoke(string home, string thread, string[] arguments, str
     using var process = Process.Start(start) ?? throw new InvalidOperationException("The CLI did not start.");
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     using var stdout = new MemoryStream();
-    Task readStdout = process.StandardOutput.BaseStream.CopyToAsync(stdout);
+    Task readStdout = Task.CompletedTask;
+    if (closeStdout)
+        process.StandardOutput.Close();
+    else
+        readStdout = process.StandardOutput.BaseStream.CopyToAsync(stdout);
     Task<string> stderr = process.StandardError.ReadToEndAsync();
     try
     {

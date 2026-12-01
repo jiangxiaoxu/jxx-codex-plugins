@@ -45,7 +45,7 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 & $cli memory read @target --note $newId
 ```
 
-A successful write returns one line with the note ID and its stored UTF-8 byte count, with size guidance above 20 KiB. Writes over 32 KiB are truncated and report it in the same receipt. Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
+A stored note gets a one-line stdout receipt with its ID and stored UTF-8 byte count. Exit `0` means the note was saved in full, including writes with size guidance above 20 KiB. Exit `3` means the 32 KiB limit caused truncation and the shortened note is already stored. Condense the original Markdown and retry that note. The PowerShell setup above stops on any nonzero native exit. To let a calling script distinguish truncation, [forward the write exit code](#forward-a-write-exit-code). Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
 
 Use `memory delete ID` for an authorized deletion. It archives the topic and removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
@@ -72,10 +72,14 @@ $updatedTopic = ($topicLines[0..2] + $updatedBody) -join "`n"
 ,([Text.Encoding]::UTF8.GetBytes($updatedTopic)) | & $cli memory write @target @noteArgs
 ```
 
-When writing a topic from a complete UTF-8 file, send its bytes verbatim. A PowerShell text pipeline can add a final newline.
+### Forward a write exit code
+
+When the caller needs the exact exit code, run one `memory write` in its own shell call and return the code immediately. This example also preserves the bytes of a UTF-8 file. Set `$notePath` to the file and reuse the note selectors from the read.
 
 ```powershell
-Get-Content -AsByteStream -Raw -LiteralPath $topicPath | & $cli memory write @target @noteArgs
+$PSNativeCommandUseErrorActionPreference = $false
+Get-Content -AsByteStream -Raw -LiteralPath $notePath | & $cli memory write @target @noteArgs
+exit $LASTEXITCODE
 ```
 
 ## Read part of a thread note
