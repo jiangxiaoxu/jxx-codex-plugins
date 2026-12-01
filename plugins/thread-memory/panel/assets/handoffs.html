@@ -61,7 +61,7 @@
     .status:empty { display: none; }
     .panel-status:not(:empty) { margin-bottom: 10px; }
     .status.error { color: var(--danger); }
-    main > header, .panel-status, .directory-tools, .owner-notes, .reader-header, footer { flex-shrink: 0; }
+    main > header, .panel-status, .directory-tools, .owner-notes, #note-feedback, footer { flex-shrink: 0; }
     .workspace {
       display: grid;
       flex: 1 1 auto;
@@ -82,7 +82,7 @@
     .directory-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
     .directory-filters { display: flex; flex-wrap: wrap; gap: 8px; }
     .directory-filters select { flex: 1 1 auto; min-width: 0; padding: 6px 8px; font-size: 12px; max-width: 100%; }
-    :is(#search, #topic-search, #subagent-search) { min-width: 0; width: 100%; }
+    :is(#search, #subagent-search) { min-width: 0; width: 100%; }
     .thread-list {
       flex: 1;
       min-height: 0;
@@ -97,15 +97,31 @@
     .thread-list li + li { margin-top: 3px; }
     .pinned-note { flex: none; padding-bottom: 0; }
     .subagent-tools { flex: none; display: grid; gap: 7px; padding: 9px 12px 4px; }
-    .subagent-tools h3, .topic-nav h3 { font-size: 13px; }
-    .owner-notes { display: grid; gap: 9px; padding: 12px var(--reader-gutter); border-bottom: 1px solid var(--line); }
+    .subagent-tools h3 { font-size: 13px; }
+    .owner-notes { display: grid; gap: 6px; padding: 12px var(--reader-gutter); border-bottom: 1px solid var(--line); }
+    .owner-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
     .owner-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; min-width: 0; }
     #owner-heading { overflow-wrap: anywhere; }
-    .owner-navigation { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: start; }
-    .topic-nav { display: grid; min-width: 0; gap: 5px; padding-inline-start: 12px; border-inline-start: 1px solid var(--line); }
-    #main-note { text-align: start; }
-    #topic-threads { max-height: min(20dvh, 180px); padding: 1px 0; }
-    #topic-threads .preview { -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+    .owner-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-inline-start: auto; }
+    .owner-actions button { padding: 6px 9px; font-size: 13px; white-space: nowrap; }
+    #note-choices {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+      margin-inline: calc(0px - var(--reader-gutter));
+      padding: 4px var(--reader-gutter) 0;
+      border-top: 1px solid var(--line);
+    }
+    #note-choices button {
+      min-width: 0;
+      max-width: 100%;
+      padding: 4px 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 13px;
+    }
     .thread-list button {
       display: grid;
       width: 100%;
@@ -116,7 +132,7 @@
       background: transparent;
     }
     .thread-list button:enabled:hover { background: var(--hover); }
-    :is(.thread-list button, #main-note)[aria-current="true"] {
+    :is(.thread-list button, #note-choices button)[aria-current="true"] {
       background: var(--selected);
       box-shadow: inset 2px 0 var(--focus-ring);
     }
@@ -128,7 +144,7 @@
       overflow-wrap: anywhere;
       font-weight: 600;
     }
-    :is(#note-directory .label, #owner-heading, #topic-threads .label, #detail-heading.topic-title) {
+    :is(#note-directory .label, #owner-heading, #note-choices [data-note], #detail-heading) {
       font-family: var(--font-mono, Consolas, monospace);
     }
     .thread-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
@@ -141,24 +157,6 @@
     }
     .thread-list .empty { color: var(--muted); padding: 16px 10px; }
     .reader-empty { display: grid; place-items: center; flex: 1; min-height: 210px; padding: 20px; text-align: center; color: var(--muted); }
-    .reader-header { display: grid; gap: 8px; padding: 14px var(--reader-gutter); border-bottom: 1px solid var(--line); }
-    .reader-top {
-      display: flex;
-      align-items: flex-start;
-      flex-wrap: wrap;
-      gap: 10px 18px;
-      max-width: var(--note-width);
-      font-size: 15px;
-    }
-    .reader-identity { display: grid; flex: 1 1 14rem; min-width: 0; gap: 5px; }
-    .reader-title, .note-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; }
-    .note-meta:not(:has(> :not([hidden]))) { display: none; }
-    #note-size { white-space: nowrap; }
-    .reader-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-inline-start: auto; }
-    .reader-actions button { padding: 6px 9px; font-size: 13px; white-space: nowrap; }
-    .reader-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
-    #detail-heading { font-size: 1.13rem; line-height: 1.38; overflow-wrap: anywhere; }
-    #note-description { overflow-wrap: anywhere; }
     #notes-heading { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #include-inherited-control { display: flex; align-items: center; gap: 7px; }
     #include-inherited { margin: 0; accent-color: var(--focus-ring); }
@@ -179,10 +177,13 @@
       box-shadow: var(--shadow-lg, 0 8px 22px rgb(0 0 0 / 24%));
     }
     .detail { flex: 1; min-height: 0; padding: 16px var(--reader-gutter); max-height: clamp(240px, 65vh, 900px); overflow: auto; }
+    #note-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 10px var(--reader-gutter) 0; }
     #detail-status { flex: 1 1 12em; }
+    .note-document { max-width: var(--note-width); overflow-wrap: anywhere; }
+    #detail-heading { font-size: 1.13rem; line-height: 1.38; }
+    #note-description { margin-top: 4px; color: var(--muted); white-space: pre-wrap; }
     #note {
-      max-width: var(--note-width);
-      overflow-wrap: anywhere;
+      margin-top: 12px;
       font-size: 15px;
       line-height: 1.7;
     }
@@ -218,7 +219,7 @@
       padding: .7em .85em;
     }
     #note pre { tab-size: 4; }
-    #raw-note { max-width: 76ch; }
+    #raw-note { max-width: 76ch; margin-top: 10px; }
     #note-source { display: block; margin-top: .6em; min-height: 9em; resize: vertical; width: 100%; }
     #note-source:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
     .thread { display: block; font: 12px/1.5 var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
@@ -274,7 +275,8 @@
       main[data-view="note"] #directory { display: none; }
       #directory { border-inline-end: 0; }
       #back-to-threads { display: inline-block; }
-      :is(.thread-list button, #back-to-threads, #main-note) { min-height: 42px; }
+      :is(.thread-list button, #back-to-threads) { min-height: 42px; }
+      #note-choices button { min-height: 32px; }
       main > header { margin-bottom: 10px; }
       main > header button { padding-inline: 8px; }
     }
@@ -292,7 +294,7 @@
 <body>
   <main data-view="directory">
     <header>
-      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.85</span></h1>
+      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.86</span></h1>
       <div class="actions">
         <button id="retry-connection" type="button" hidden>Retry connection</button>
         <button id="refresh" type="button" title="Refresh the directory and selected note" disabled>Refresh</button>
@@ -357,37 +359,14 @@
       <section id="reader" class="reader" aria-label="Thread notes">
         <p id="reader-empty" class="reader-empty">Choose a main thread to browse its notes.</p>
         <nav id="owner-notes" class="owner-notes" aria-labelledby="owner-heading" hidden>
-          <div class="owner-identity">
-            <span class="meta">Notes for</span>
-            <h2 id="owner-heading" tabindex="-1"></h2>
-          </div>
-          <div class="owner-navigation">
-            <button id="main-note" type="button" aria-current="true">Main note</button>
-            <div class="topic-nav">
-              <h3 id="topics-heading">Topic notes</h3>
-              <input id="topic-search" type="search" maxlength="200" aria-label="Search topic notes" placeholder="Search ID or description" hidden>
-              <p id="topic-status" class="status" role="status"></p>
-              <ul id="topic-threads" class="thread-list" aria-labelledby="topics-heading" hidden></ul>
+          <div class="owner-top">
+            <div class="owner-identity">
+              <span class="meta">Notes for</span>
+              <h2 id="owner-heading" tabindex="-1"></h2>
+              <span id="owner-archived" class="meta archive-label" hidden>Archived</span>
+              <span id="owner-inherited" class="meta archive-label" hidden>Inherited</span>
             </div>
-          </div>
-        </nav>
-        <div id="reader-header" class="reader-header" hidden>
-          <div class="reader-top">
-            <div class="reader-identity">
-              <div class="reader-title">
-                <h2 id="detail-heading" tabindex="-1"></h2>
-                <span id="note-archived" class="meta archive-label" hidden>Archived</span>
-                <span id="note-inherited" class="meta archive-label" hidden>Inherited</span>
-              </div>
-              <p id="note-description" class="meta" hidden></p>
-              <div class="note-meta meta">
-                <time id="note-date" hidden></time>
-                <time id="note-last-read" hidden></time>
-                <span id="note-size" hidden></span>
-              </div>
-              <p id="note-parent" class="meta" hidden></p>
-            </div>
-            <div class="reader-actions">
+            <div class="owner-actions">
               <button id="copy-summary" type="button" title="Copy the original note text" hidden>Copy note</button>
               <button id="show-thread-id" type="button" popovertarget="thread-id">Thread ID</button>
               <div id="thread-id" popover="auto">
@@ -395,18 +374,27 @@
               </div>
             </div>
           </div>
+          <p id="owner-fork" class="meta" hidden></p>
           <p id="copy-status" class="status meta" role="status"></p>
-          <div id="note-feedback" class="reader-tools" hidden>
-            <p id="detail-status" class="status" role="status"></p>
-            <button id="retry-note" type="button" hidden>Retry</button>
+          <div id="note-choices" role="group" aria-label="Choose a note">
+            <button id="main-note" type="button" aria-current="true">Main note</button>
           </div>
+          <p id="topic-status" class="status" role="status"></p>
+        </nav>
+        <div id="note-feedback" hidden>
+          <p id="detail-status" class="status" role="status"></p>
+          <button id="retry-note" type="button" hidden>Retry</button>
         </div>
         <div id="reader-body" class="detail" tabindex="0" aria-label="Note text" hidden>
-          <details id="raw-note" hidden>
-            <summary>Original note text</summary>
-            <textarea id="note-source" aria-label="Original note text" readonly spellcheck="false"></textarea>
-          </details>
-          <article id="note"></article>
+          <article class="note-document" aria-labelledby="detail-heading">
+            <h2 id="detail-heading" tabindex="-1"></h2>
+            <p id="note-description" hidden></p>
+            <details id="raw-note" hidden>
+              <summary>Original note text</summary>
+              <textarea id="note-source" aria-label="Original note text" readonly spellcheck="false"></textarea>
+            </details>
+            <div id="note"></div>
+          </article>
         </div>
       </section>
     </div>
@@ -449,7 +437,6 @@
     const cleanupTimeout = 125000;
     const pageSize = 25;
     const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
-    const relativeTime = new Intl.RelativeTimeFormat(undefined, {numeric: "always"});
     const noteStoreUnavailable = "The note store is unavailable. Refresh to try again.";
     const spawnIndexUnavailable = "The Codex subagent index is unavailable. Refresh to try again.";
     const inheritanceUnavailable = "Could not verify the fork history. Refresh to try again.";
@@ -474,7 +461,6 @@
     let noteRequest = 0;
     let noteLoading = false;
     let loadedNote = "";
-    let noteTimeTimer;
     let topicRequest = 0;
     let topicLoading = false;
     let topics;
@@ -586,7 +572,7 @@
       byId("subagent-next").disabled = childPage >= childTotalPages;
       byId("subagent-previous").setAttribute("aria-disabled", String(childLoading || childStale || childRefreshNeeded || childPage === 1));
       byId("subagent-next").setAttribute("aria-disabled", String(childLoading || childStale || childRefreshNeeded || childPage >= childTotalPages));
-      byId("topic-threads").setAttribute("aria-busy", String(topicLoading));
+      byId("note-choices").setAttribute("aria-busy", String(topicLoading));
       byId("note").setAttribute("aria-busy", String(noteLoading));
       flushCleanupRefresh();
     }
@@ -594,49 +580,6 @@
     function formatDate(value) {
       const date = new Date(value);
       return value && Number.isFinite(date.getTime()) ? dateFormat.format(date) : "";
-    }
-
-    function showNoteTimes(updatedAt, lastReadAt) {
-      clearInterval(noteTimeTimer);
-      const times = [];
-      for (const [id, label, tooltip, value] of [
-        ["note-date", "Last updated", "Last updated", updatedAt],
-        ["note-last-read", "Last read", "Last successful CLI read by this thread", lastReadAt],
-      ]) {
-        const indicator = byId(id);
-        const timestamp = Date.parse(value);
-        indicator.hidden = !Number.isFinite(timestamp);
-        if (indicator.hidden) continue;
-        indicator.dateTime = value;
-        indicator.title = tooltip + ": " + value;
-        times.push({indicator, label, timestamp});
-      }
-      if (!times.length) return;
-
-      const update = () => {
-        const now = Date.now();
-        for (const {indicator, label, timestamp} of times) {
-          const minutes = Math.max(0, Math.floor((now - timestamp) / 60000));
-          const [unit, duration] = minutes >= 1440 ? ["day", 1440]
-            : minutes >= 60 ? ["hour", 60] : ["minute", 1];
-          const age = minutes === 0 ? "just now" : relativeTime.format(-Math.floor(minutes / duration), unit);
-          indicator.textContent = label + " " + age;
-        }
-      };
-      update();
-      noteTimeTimer = setInterval(update, 60000);
-    }
-
-    function showNoteSize(summary) {
-      const indicator = byId("note-size");
-      indicator.hidden = !summary;
-      if (indicator.hidden) return;
-
-      const bytes = new TextEncoder().encode(summary).byteLength;
-      const exact = bytes.toLocaleString();
-      indicator.title = "Note size: " + exact + " UTF-8 bytes";
-      indicator.textContent = bytes < 1024 ? exact + " B"
-        : (bytes / 1024).toLocaleString(undefined, {maximumFractionDigits: 1}) + " KiB";
     }
 
     function threadTitle(row) {
@@ -732,13 +675,12 @@
 
     function updateThreadHeading(row) {
       byId("owner-heading").textContent = row.thread_id === activeMain.thread_id ? "/root" : threadTitle(row);
-      byId("detail-heading").textContent = activeTopic || "Main note";
-      byId("detail-heading").classList.toggle("topic-title", Boolean(activeTopic));
+      byId("detail-heading").textContent = activeTopic || "main";
       byId("detail-key").textContent = row.thread_id;
-      byId("note-archived").hidden = !row.archived;
-      byId("note-inherited").hidden = !row.inherited;
-      byId("note-parent").textContent = row.inherited ? "Fork snapshot for " + threadTitle(activeMain) : "";
-      byId("note-parent").hidden = !row.inherited;
+      byId("owner-archived").hidden = !row.archived;
+      byId("owner-inherited").hidden = !row.inherited;
+      byId("owner-fork").textContent = row.inherited ? "Fork snapshot for " + threadTitle(activeMain) : "";
+      byId("owner-fork").hidden = !row.inherited;
     }
 
     function updateNotesHeading() {
@@ -782,7 +724,7 @@
       updateThreadHeading(row);
       byId("root-thread").setAttribute("aria-current", String(row.thread_id === activeMain.thread_id));
       byId("main-note").setAttribute("aria-current", String(!topicId));
-      for (const button of byId("topic-threads").querySelectorAll("button")) {
+      for (const button of byId("note-choices").querySelectorAll("[data-note]")) {
         button.setAttribute("aria-current", String(button.dataset.note === topicId));
       }
       for (const button of byId("subagent-threads").querySelectorAll("button")) {
@@ -790,7 +732,6 @@
       }
       byId("reader-empty").hidden = true;
       byId("owner-notes").hidden = false;
-      byId("reader-header").hidden = false;
       byId("reader-body").hidden = false;
       if (!sameNote) byId("thread-id").hidePopover();
       if (moveFocus) byId(sameOwner ? "detail-heading" : "owner-heading").focus();
@@ -846,12 +787,10 @@
       main.dataset.view = "directory";
       byId("reader-empty").hidden = false;
       byId("owner-notes").hidden = true;
-      byId("reader-header").hidden = true;
+      setNoteStatus("");
       byId("reader-body").hidden = true;
       byId("note-directory").hidden = true;
       byId("thread-id").hidePopover();
-      showNoteTimes();
-      showNoteSize("");
       if (moveFocus) byId("search").focus({preventScroll: true});
     }
 
@@ -862,15 +801,17 @@
       byId("note-feedback").hidden = !message;
     }
 
-    function renderNote(summary, html) {
+    function renderNote(body, html) {
       const note = byId("note");
       if (typeof html === "string") {
         note.innerHTML = html;
-      } else {
+      } else if (body) {
         const paragraph = document.createElement("p");
         paragraph.className = "note-plain-text";
-        paragraph.textContent = summary;
+        paragraph.textContent = body;
         note.replaceChildren(paragraph);
+      } else {
+        note.replaceChildren();
       }
     }
 
@@ -887,16 +828,15 @@
       if (markdown !== loadedNote) {
         const body = byId("reader-body");
         const scroll = body.scrollTop;
+        const description = byId("note-description");
+        description.textContent = result.description ?? "";
+        description.hidden = !result.description;
         hideNoteSource();
         renderNote(noteBody, result.summary_html);
-        showNoteSize(markdown);
         body.scrollTop = scroll;
         loadedNote = markdown;
       }
-      byId("note-description").textContent = result.description ?? "";
-      byId("note-description").hidden = !result.description;
       byId("copy-summary").hidden = !markdown;
-      showNoteTimes(result.updated_at, result.last_read_at);
       setNoteStatus(!markdown ? "This thread has no saved main note."
         : result.note_id && !noteBody.trim() ? "This topic has no Markdown body yet." : "");
     }
@@ -910,10 +850,8 @@
       if (!preservePosition) {
         byId("reader-body").scrollTop = 0;
         byId("note").textContent = "";
-        byId("copy-summary").hidden = true;
         byId("note-description").hidden = true;
-        showNoteTimes();
-        showNoteSize("");
+        byId("copy-summary").hidden = true;
         loadedNote = "";
         hideNoteSource();
       }
@@ -976,51 +914,27 @@
       ++topicRequest;
       topicLoading = false;
       topics = undefined;
-      const search = byId("topic-search");
-      search.value = "";
       renderTopics();
       byId("topic-status").textContent = "";
     }
 
     function renderTopics() {
-      const search = byId("topic-search");
-      const list = byId("topic-threads");
-      const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.note : null;
-      const scroll = list.scrollTop;
-      const query = search.value.trim().toLowerCase();
-      const rows = (topics ?? []).filter((topic) => topic.id.toLowerCase().includes(query) ||
-        topic.description.toLowerCase().includes(query));
-      search.hidden = !topics?.length;
-      list.hidden = search.hidden;
-      list.replaceChildren(...rows.map((topic) => {
+      const choices = byId("note-choices");
+      const focusedId = choices.contains(document.activeElement) ? document.activeElement.dataset.note : null;
+      let focusedButton = null;
+      for (const button of choices.querySelectorAll("[data-note]")) button.remove();
+      choices.append(...(topics ?? []).map((topic) => {
         const button = document.createElement("button");
         button.type = "button";
         button.dataset.note = topic.id;
         button.setAttribute("aria-current", String(activeTopic === topic.id));
-        const label = document.createElement("span");
-        label.className = "label";
-        label.textContent = topic.id;
-        const description = document.createElement("span");
-        description.className = "meta preview";
-        description.textContent = topic.description;
-        description.title = topic.description;
-        button.append(label, description);
+        button.textContent = topic.id;
+        button.title = topic.id + "\n" + topic.description;
         button.addEventListener("click", () => showNote(activeThread, stackedLayout.matches, topic.id));
-        const item = document.createElement("li");
-        item.append(button);
-        return item;
+        if (topic.id === focusedId) focusedButton = button;
+        return button;
       }));
-      if (!list.hidden && !rows.length) {
-        const item = document.createElement("li");
-        item.className = "empty";
-        item.textContent = "No matching topics.";
-        list.append(item);
-      }
-      list.scrollTop = scroll;
-      if (focusedId) {
-        const focused = Array.from(list.querySelectorAll("button")).find((button) => button.dataset.note === focusedId);
-        (focused || (search.hidden ? byId("main-note") : search)).focus({preventScroll: true});
-      }
+      if (focusedId) (focusedButton || byId("main-note")).focus({preventScroll: true});
     }
 
     async function loadTopics() {
@@ -1038,7 +952,7 @@
         if (revision !== topicRequest) return;
         topics = result.items;
         renderTopics();
-        status.textContent = topics.length ? "" : "No topic notes yet.";
+        status.textContent = "";
       } catch (error) {
         if (revision !== topicRequest) return;
         status.textContent = (topics === undefined ? "" : "Showing the last loaded topic notes. ") + error.message;
@@ -1385,7 +1299,6 @@
     byId("main-note").addEventListener("click", () => {
       if (activeThread) showNote(activeThread, stackedLayout.matches);
     });
-    byId("topic-search").addEventListener("input", renderTopics);
     byId("subagent-search").addEventListener("input", () => searchChildren());
     byId("include-inherited").addEventListener("change", ({currentTarget}) => {
       searchChildren(0);

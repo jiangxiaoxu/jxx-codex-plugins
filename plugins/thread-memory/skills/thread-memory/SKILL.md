@@ -37,13 +37,13 @@ Use the main note for a concise checkpoint of the active goal, open requests, ke
 
 Check a successful `memory topics` listing before creating a topic. If durable details need their own note and no existing topic fits, choose a short ID absent from the listing. The ID `main` is reserved for the checkpoint. Give the topic a single-line `description` header that says when to open it.
 
-Send complete UTF-8 Markdown to `memory write --note main` for the main note or `memory write --note ID` for a topic. Reuse the note ID and any `--thread` or `--codex-home` options from the read, and include the topic's header. If the displayed read is clipped, capture the full Markdown in the shell before editing. See [topic note examples](references/manual.md#maintain-topic-notes) and [partial inspection](references/manual.md#read-part-of-a-thread-note).
+Send complete UTF-8 Markdown to `memory write --note main` for the main note or `memory write --note ID` for a topic. Reuse the note ID and any `--thread` or `--codex-home` options from the read. Keep the topic header and update its `description` when the note's scope changes. If the displayed read is clipped, capture the full Markdown in the shell before editing. See [topic note examples](references/manual.md#maintain-topic-notes) and [partial inspection](references/manual.md#read-part-of-a-thread-note).
 
 To inspect only a topic's body, [skip its first three lines in the preview](references/manual.md#inspect-a-topic-body). Keep the full note for writes.
 
 Notes stay with the thread across compaction. On first memory access, an ordinary main-thread fork copies the source notes still available from its creation time. Subagents start with their own empty set of notes, including when they inherit chat history.
 
-Keep receipts separate from the Markdown. Main and topic writes report the note ID and stored UTF-8 bytes, with size guidance above 20 KiB. If a main note is truncated or a topic write is rejected for size, shorten the original Markdown and retry.
+Keep receipts separate from the Markdown. Writes report the note ID and stored UTF-8 bytes, with size guidance above 20 KiB. If a write reports truncation, shorten the original Markdown and retry.
 
 ## Look up rollout history
 

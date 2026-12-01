@@ -24,6 +24,7 @@ if (!File.Exists(cli))
 const int Limit = 32 * 1024;
 const int NoticeThreshold = 20 * 1024;
 const int WritingLimitKiB = 26;
+const string TruncationMarker = "\n\n[Summary truncated]";
 string sandbox = Directory.CreateTempSubdirectory("thread-memory-note-").FullName;
 string scenario = "UTF-8 notes, CLI thread selection, and lazy fork isolation";
 
@@ -85,7 +86,6 @@ async Task VerifyFork(string home)
 async Task VerifyBounds(string home)
 {
     string thread = MakeRollout(home);
-    const string Marker = "\n\n[Summary truncated]";
     const string Heading = "Goal\n";
     const string Multibyte = "\u754c";
 
@@ -103,8 +103,8 @@ async Task VerifyBounds(string home)
     AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: atLimit + "\r\n"), atLimit);
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), atLimit);
 
-    string prefix = Heading + new string('x', Limit - Encoding.UTF8.GetByteCount(Heading + Marker) - 1);
-    string saved = prefix + Marker;
+    string prefix = Heading + new string('x', Limit - Encoding.UTF8.GetByteCount(Heading + TruncationMarker) - 1);
+    string saved = prefix + TruncationMarker;
     string written = await Query(home, thread, ["write", "--note", "main"], stdin: prefix + Multibyte + new string('x', 70_000));
     AssertSaved(written, saved, truncated: true);
     Require(Encoding.UTF8.GetByteCount(saved) == Limit - 1, "The fixture did not cross the limit inside a UTF-8 character.");
@@ -190,10 +190,70 @@ async Task VerifyTopics(string home)
     await AssertMemoryError(home, thread, update, "invalid_description",
         stdin: "---\ndescription: \"First line\\nSecond line\"\n---\nBody");
     string boundary = updated + new string('x', Limit - Encoding.UTF8.GetByteCount(updated));
-    await AssertTopicSaved(home, thread, "first", boundary, created: false, bom: true);
-    await AssertMemoryError(home, thread, update, "note_too_large", stdin: boundary + "\n");
-    await AssertMemoryError(home, thread, update, "note_too_large", stdin: boundary + new string('x', 70_000));
-    AssertRead(await Query(home, thread, ["read", "--note", "first"]), boundary);
+    await AssertTopicSaved(home, thread, selectedId, boundary, created: false, bom: true);
+    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), boundary);
+    AssertSaved(await Query(home, thread, update, stdin: boundary + "\r\n"), boundary, id: selectedId, action: "updated");
+    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), boundary);
+
+    string prefix = updated + new string('x', Limit - Encoding.UTF8.GetByteCount(updated + TruncationMarker) - 1);
+    string truncated = prefix + TruncationMarker;
+    string truncatedReceipt = await Query(home, thread, update, stdin: prefix + "界" + new string('x', 70_000));
+    AssertSaved(truncatedReceipt, truncated, truncated: true, id: selectedId, action: "updated");
+    string savedTopic = await Query(home, thread, ["read", "--note", selectedId]);
+    AssertRead(savedTopic, truncated);
+    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, UpdatedDescription), ("second", secondDescription));
+    await AssertTopicSaved(home, thread, selectedId, savedTopic, created: false);
+
+    const string HeaderStart = "---\ndescription: ";
+    const string ClosingFence = "\n---";
+    int descriptionBytes = Limit - Encoding.UTF8.GetByteCount(HeaderStart + ClosingFence);
+    string nearLimitDescription = new string('x', descriptionBytes - 4);
+    string nearLimitHeader = HeaderStart + nearLimitDescription + ClosingFence + "\n";
+    string nearLimitReceipt = await Query(home, thread, update, stdin: nearLimitHeader + "The body cannot fit.");
+    string nearLimitSaved = await Query(home, thread, ["read", "--note", selectedId]);
+    Require(nearLimitSaved.StartsWith(nearLimitHeader, StringComparison.Ordinal) &&
+        Encoding.UTF8.GetByteCount(nearLimitSaved) <= Limit, "A valid topic header must be preserved when there is no room for the marker.");
+    AssertSaved(nearLimitReceipt, nearLimitSaved, truncated: true, id: selectedId, action: "updated");
+    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, nearLimitDescription), ("second", secondDescription));
+
+    string limitDescription = new string('x', descriptionBytes);
+    string headerAtLimit = HeaderStart + limitDescription + ClosingFence;
+    string atLimitReceipt = await Query(home, thread, update, stdin: headerAtLimit + "\r\nBody");
+    AssertSaved(atLimitReceipt, headerAtLimit, truncated: true, id: selectedId, action: "updated");
+    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), headerAtLimit);
+    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, limitDescription), ("second", secondDescription));
+
+    await AssertMemoryError(home, thread, update, "invalid_description", stdin: headerAtLimit + "bad\nBody");
+    await AssertMemoryError(home, thread, update, "invalid_description", stdin: "\uFEFF" + headerAtLimit + "\U0001F680\nBody");
+    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), headerAtLimit);
+
+    const string EscapedPrefix = "Quoted \"title\", \\path, and 目录 ";
+    string longDescription = EscapedPrefix + new string('界', Limit / 3);
+    string longReceipt = await Query(home, thread, update, stdin: Topic(longDescription, "Body after the long description."));
+    string shortened = await Query(home, thread, ["read", "--note", selectedId]);
+    Require(Encoding.UTF8.GetByteCount(shortened) <= Limit, "A topic with an oversized header must still fit the save limit.");
+    AssertSaved(longReceipt, shortened, truncated: true, id: selectedId, action: "updated");
+    string shortenedCatalogue = await Query(home, thread, ["topics"]);
+    using var shortenedDirectory = JsonDocument.Parse(shortenedCatalogue);
+    string shortenedDescription = shortenedDirectory.RootElement.EnumerateArray()
+        .Single(topic => topic.GetProperty("id").GetString() == selectedId).GetProperty("description").GetString()!;
+    Require(shortenedDescription.StartsWith(EscapedPrefix, StringComparison.Ordinal) &&
+        shortenedDescription.Length < longDescription.Length, "The shortened description must retain the decoded description prefix.");
+    AssertTopics(shortenedCatalogue, (selectedId, shortenedDescription), ("second", secondDescription));
+    await AssertTopicSaved(home, thread, selectedId, shortened, created: false);
+
+    const string OriginalBody = "## Original body\nKeep this content after re-encoding the header.";
+    string escapedDescription = new string('界', 5_500);
+    string escapedInput = Topic(escapedDescription, OriginalBody);
+    Require(Encoding.UTF8.GetByteCount(escapedInput) - Encoding.UTF8.GetByteCount(OriginalBody) > Limit,
+        "The JSON-escaped header fixture must exceed the save limit before re-encoding.");
+    string reencodedReceipt = await Query(home, thread, update, stdin: escapedInput);
+    string reencoded = await Query(home, thread, ["read", "--note", selectedId]);
+    Require(reencoded.EndsWith(OriginalBody + TruncationMarker, StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(reencoded) <= Limit,
+        "A re-encoded topic header must leave the original body intact when it fits.");
+    AssertSaved(reencodedReceipt, reencoded, truncated: true, id: selectedId, action: "updated");
+    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, escapedDescription), ("second", secondDescription));
+
     AssertRead(await Query(home, thread, ["read", "--note", "second"]), second);
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), Main);
 

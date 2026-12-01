@@ -25,7 +25,7 @@ To extract just the IDs in a script, use `& $cli memory topics @target | jq -r '
 
 Create a topic only when a successful directory listing shows no matching note. Choose an ID absent from the listing because `memory write` replaces the note at an existing ID. The ID `main` is reserved for the checkpoint. IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
-A topic header has one nonblank, single-line `description` that says when to open the note. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The description has no separate length limit. The header counts toward the whole topic's 32 KiB limit.
+A topic header has one nonblank, single-line `description` that says when to open the note. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The header counts toward the whole topic's 32 KiB limit. Truncation preserves the header when it fits and shortens the description if the header itself exceeds the limit.
 
 ```powershell
 $newId = 'comfyui-output'
@@ -45,7 +45,7 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 & $cli memory read @target --note $newId
 ```
 
-A successful write returns one line with the note ID and its stored UTF-8 byte count, with size guidance above 20 KiB. Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
+A successful write returns one line with the note ID and its stored UTF-8 byte count, with size guidance above 20 KiB. Writes over 32 KiB are truncated and report it in the same receipt. Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
 
 Use `memory delete ID` for an authorized deletion. It archives the topic and removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
@@ -66,7 +66,7 @@ $bodyLines = @($topicLines | Select-Object -Skip 3)
 $bodyLines
 ```
 
-To update the topic, edit the complete body in the shell, prepend the original header, and use the same selectors for the write. Run this in the same shell as the read. The example appends a line and joins the full note with LF line endings.
+To update a topic, edit the complete body in the shell and use the same selectors for the write. Keep its header and update `description` if the topic's scope changes. Run this in the same shell as the read. The example preserves the header, appends a line, and joins the full note with LF line endings.
 
 ```powershell
 $updatedBody = $bodyLines + @('', 'Check whether existing presets need the new output prefix.')
@@ -74,7 +74,7 @@ $updatedTopic = ($topicLines[0..2] + $updatedBody) -join "`n"
 ,([Text.Encoding]::UTF8.GetBytes($updatedTopic)) | & $cli memory write @target @noteArgs
 ```
 
-When writing a topic from a complete UTF-8 file, send its bytes verbatim. A PowerShell text pipeline can add a final newline, which counts toward the 32 KiB limit.
+When writing a topic from a complete UTF-8 file, send its bytes verbatim. A PowerShell text pipeline can add a final newline.
 
 ```powershell
 Get-Content -AsByteStream -Raw -LiteralPath $topicPath | & $cli memory write @target @noteArgs

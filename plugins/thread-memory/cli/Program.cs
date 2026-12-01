@@ -10,7 +10,7 @@ namespace ThreadMemoryCli;
 
 internal static partial class Program
 {
-    internal const int MaxNoteBytes = 32 * 1024;
+    internal const int MaxNoteBytes = TopicNotes.MaxNoteBytes;
     internal const int NoteNoticeThresholdKiB = 20;
     private const int NoteWritingLimitKiB = 26;
     private const int StdOutputHandle = -11;
@@ -202,8 +202,12 @@ internal static partial class Program
                     ?? throw MissingTopic(readId);
                 return WriteStdout(output => output.Write(Utf8.GetBytes(topic.Markdown)));
             case "write" when noteId is string writeId && writeId != "main":
-                var saved = TopicNotes.Write(store, home, threadId, writeId, ReadTopicMarkdown(), readHeader: ReadNoteHeader);
-                return WriteNoteReceipt(saved.Note.Id, saved.Created ? "created" : "updated", saved.Note.Markdown);
+                using (var topicInput = Console.OpenStandardInput())
+                {
+                    var (markdown, topicTruncated) = ReadNote(topicInput, topic: true);
+                    var saved = TopicNotes.Write(store, home, threadId, writeId, markdown, readHeader: ReadNoteHeader);
+                    return WriteNoteReceipt(saved.Note.Id, saved.Created ? "created" : "updated", saved.Note.Markdown, topicTruncated);
+                }
             case "delete":
                 string topicId = options.MemoryDeleteId!;
                 if (!TopicNotes.Delete(store, home, threadId, topicId, readHeader: ReadNoteHeader))
@@ -278,52 +282,134 @@ internal static partial class Program
         }
     }
 
-    private static string ReadTopicMarkdown()
+    private static (string Markdown, bool Truncated) ReadNote(Stream stdin, bool topic = false)
     {
-        using var stdin = Console.OpenStandardInput();
-        byte[] bytes = new byte[TopicNotes.MaxNoteBytes + 4];
-        int length = stdin.ReadAtLeast(bytes, bytes.Length, false);
-        var markdown = WithoutBom(bytes.AsSpan(0, length));
-        if (markdown.Length > TopicNotes.MaxNoteBytes)
-        {
-            // Let a producer finish writing before reporting that its input was rejected.
-            stdin.CopyTo(Stream.Null);
-            throw new CliInputException($"A topic note cannot exceed {TopicNotes.MaxNoteBytes} UTF-8 bytes.", "note_too_large");
-        }
-        return Utf8.GetString(markdown);
-    }
-
-    private static (string Summary, bool Truncated) ReadNote(Stream stdin)
-    {
-        byte[] initial = new byte[MaxNoteBytes + 4];
+        byte[] initial = new byte[MaxNoteBytes + 5];
         int length = stdin.ReadAtLeast(initial, initial.Length, false);
         var value = WithoutBom(initial.AsSpan(0, length));
         bool truncated = false;
+        using var topicHeader = topic && value.Length > MaxNoteBytes ? new MemoryStream() : null;
+        int headerLines = 0;
+        int lineBytes = 0;
+        byte[]? topicBodyPrefix = null;
+        int topicBodyBytes = 0;
         if (value.Length > MaxNoteBytes)
         {
+            CaptureTopicInput(value);
             truncated = HasNoteContent(value[MaxNoteBytes..]);
             byte[] buffer = new byte[65_536];
             int read;
             while ((read = stdin.Read(buffer)) != 0)
-                truncated |= HasNoteContent(buffer.AsSpan(0, read));
+            {
+                var overflow = buffer.AsSpan(0, read);
+                truncated |= HasNoteContent(overflow);
+                CaptureTopicInput(overflow);
+            }
             value = value[..MaxNoteBytes];
         }
 
-        string summary;
+        if (topicHeader is not null)
+        {
+            if (headerLines < 0)
+                throw TopicNotes.InvalidDescription();
+            int headerBytes = (int)topicHeader.Length;
+            string header = Utf8.GetString(topicHeader.GetBuffer().AsSpan(0, headerBytes));
+            var (description, _) = TopicNotes.ParseMarkdown(header);
+            if (headerBytes > MaxNoteBytes)
+            {
+                string withoutLineEnding = header.TrimEnd('\r', '\n');
+                if (Utf8.GetByteCount(withoutLineEnding) <= MaxNoteBytes)
+                    return (withoutLineEnding, truncated);
+                return (TruncateTopicBody(TruncateTopicHeader(description), topicBodyPrefix.AsSpan(0, topicBodyBytes)), true);
+            }
+            if (truncated)
+            {
+                if (headerBytes > MaxNoteBytes - Truncation.Length)
+                    return (DecodeUtf8Prefix(value), true);
+                return (TruncateTopicBody(header, value[headerBytes..]), true);
+            }
+        }
+
+        if (topic)
+            return (Utf8.GetString(value), false);
+
         if (truncated)
         {
-            var prefix = value[..(MaxNoteBytes - Truncation.Length)];
-            // A partial final UTF-8 character may cross the byte limit.
-            char[] chars = new char[prefix.Length];
-            int decoded = Utf8.GetDecoder().GetChars(prefix, chars, flush: false);
-            summary = new string(chars, 0, decoded).TrimEnd('\r', '\n');
+            string summary = DecodeUtf8Prefix(value[..(MaxNoteBytes - Truncation.Length)]).TrimEnd('\r', '\n');
             return (string.IsNullOrWhiteSpace(summary) ? Truncation.TrimStart() : summary + Truncation, true);
         }
 
-        summary = Utf8.GetString(value).TrimEnd('\r', '\n');
-        if (string.IsNullOrWhiteSpace(summary))
+        string markdown = Utf8.GetString(value).TrimEnd('\r', '\n');
+        if (string.IsNullOrWhiteSpace(markdown))
             throw new ArgumentException("memory write requires a nonempty UTF-8 note on stdin");
-        return (summary, false);
+        return (markdown, false);
+
+        void CaptureTopicInput(ReadOnlySpan<byte> bytes)
+        {
+            if (topicHeader is null || headerLines < 0)
+                return;
+            int consumed = CaptureTopicHeader(topicHeader, bytes, ref headerLines, ref lineBytes);
+            if (headerLines != 3 || topicHeader.Length <= MaxNoteBytes || consumed == bytes.Length)
+                return;
+
+            // Re-encoding an oversized header can leave room for some of the original body.
+            topicBodyPrefix ??= new byte[MaxNoteBytes];
+            int take = Math.Min(bytes.Length - consumed, topicBodyPrefix.Length - topicBodyBytes);
+            bytes.Slice(consumed, take).CopyTo(topicBodyPrefix.AsSpan(topicBodyBytes));
+            topicBodyBytes += take;
+        }
+    }
+
+    private static int CaptureTopicHeader(MemoryStream header, ReadOnlySpan<byte> bytes, ref int lines, ref int lineBytes)
+    {
+        int available = bytes.Length;
+        while (lines < 3 && !bytes.IsEmpty)
+        {
+            int newline = bytes.IndexOf((byte)'\n');
+            int length = newline < 0 ? bytes.Length : newline + 1;
+            if (lines != 1 && lineBytes + length > 5)
+            {
+                // A delimiter can occupy at most five bytes including CRLF.
+                lines = -1;
+                break;
+            }
+            header.Write(bytes[..length]);
+            if (newline < 0)
+            {
+                lineBytes += length;
+                return available;
+            }
+            lines++;
+            lineBytes = 0;
+            bytes = bytes[length..];
+        }
+        return available - bytes.Length;
+    }
+
+    private static string TruncateTopicHeader(string description)
+    {
+        const string opening = "---\ndescription: \"";
+        const string closing = "\"\n---\n";
+        int budget = MaxNoteBytes - opening.Length - closing.Length - Truncation.Length;
+        byte[] utf8 = new byte[budget];
+        Utf8.GetEncoder().Convert(description.AsSpan(), utf8, flush: true, out _, out int bytes, out _);
+        byte[] escaped = new byte[budget];
+        JavaScriptEncoder.UnsafeRelaxedJsonEscaping.EncodeUtf8(utf8.AsSpan(0, bytes), escaped, out _, out int written, isFinalBlock: true);
+        return opening + Utf8.GetString(escaped.AsSpan(0, written)) + closing;
+    }
+
+    private static string TruncateTopicBody(string header, ReadOnlySpan<byte> body)
+    {
+        int budget = MaxNoteBytes - Utf8.GetByteCount(header) - Truncation.Length;
+        return header + DecodeUtf8Prefix(body[..Math.Min(body.Length, budget)]).TrimEnd('\r', '\n') + Truncation;
+    }
+
+    private static string DecodeUtf8Prefix(ReadOnlySpan<byte> bytes)
+    {
+        // The byte limit can fall inside a UTF-8 character.
+        char[] chars = new char[bytes.Length];
+        int decoded = Utf8.GetDecoder().GetChars(bytes, chars, flush: false);
+        return new string(chars, 0, decoded);
     }
 
     private static ReadOnlySpan<byte> WithoutBom(ReadOnlySpan<byte> bytes) =>
