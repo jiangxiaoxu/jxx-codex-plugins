@@ -1,6 +1,6 @@
 {
   "name": "thread-memory",
-  "version": "0.1.90",
+  "version": "0.1.91",
   "mcpServers": "./mcp.json",
   "description": "Maintain persistent Markdown notes for Codex threads and retrieve details from local rollout history.",
   "author": {
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Thread Memory",
     "shortDescription": "Thread notes and history",
-    "longDescription": "Keep a main Markdown checkpoint and separate notes for recurring topics in each thread. Recover current work after a context reset, return to a saved topic, or find earlier messages, instructions, tool calls, images, and audio across accessible local Codex threads.",
+    "longDescription": "Keep each thread's main note and relevant topic notes current to recover work after a context reset. Return to a saved topic or find earlier messages, instructions, tool calls, images, and audio across accessible local Codex threads.",
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "logo": "./assets/thread-memory-icon.png",

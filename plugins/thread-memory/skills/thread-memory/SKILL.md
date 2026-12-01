@@ -1,6 +1,6 @@
 ---
 name: thread-memory
-description: Maintain a main Markdown checkpoint and topic notes for a Codex thread. Resume after a context reset, return to a prior topic, or look up messages, instructions, tool calls, and attachments in accessible local Codex history.
+description: Save and restore a thread's checkpoint across context resets using its main note and relevant topic notes. Return to a prior topic or look up messages, instructions, tool calls, and attachments in accessible local thread history.
 ---
 
 # Thread Memory
@@ -27,15 +27,19 @@ Use the current request to identify relevant topics by ID and description. Read 
 
 A successful main read with empty output means the note has yet to be saved. Diagnose a failed read before writing a replacement. If the current conversation and relevant notes leave a decision uncertain, verify the missing facts through [rollout history](#look-up-rollout-history). If the active request is still unclear, ask before acting on it.
 
+## Save a checkpoint before a context reset
+
+A checkpoint covers the main note and relevant topic notes. Before resetting, consider what changed in both. Update the main note for changes to active work, and update or create topic notes for new or changed details worth keeping with their subjects. Reuse notes that are already current. Follow [Maintain notes](#maintain-notes) to save changes before resetting.
+
 ## Resume a saved topic
 
 When returning to a subject without a reset, start with `memory topics`, then read the topics needed for the task.
 
 ## Maintain notes
 
-Use the main note for a concise checkpoint of the active goal, open requests, key decisions and constraints, verified progress, and next steps. Keep durable details about a recurring subject in its topic note. Before editing, read the existing note and preserve relevant content, including paused tasks. Replace stale details, combine duplicates, and use rollout refs, distinctive search phrases, or report links for past evidence.
+Use the main note for the active goal, open requests, key decisions and constraints, verified progress, and next steps. Keep durable details about a recurring subject in its topic note. Before editing, read the existing note and preserve relevant content, including paused tasks. Replace stale details, combine duplicates, and use rollout refs, distinctive search phrases, or report links for past evidence.
 
-Check a successful `memory topics` listing before creating a topic. If durable details need their own note and no existing topic fits, choose a short ID absent from the listing. The ID `main` is reserved for the checkpoint. Give the topic a single-line `description` header that says when to open it.
+Check a successful `memory topics` listing before creating a topic. If durable details need their own note and no existing topic fits, choose a short ID absent from the listing. The ID `main` is reserved for the main note. Give the topic a single-line `description` header that says when to open it.
 
 Send complete UTF-8 Markdown to `memory write --note main` for the main note or `memory write --note ID` for a topic. Reuse the note ID and any `--thread` or `--codex-home` options from the read. Keep the topic header and update its `description` when the note's scope changes. If the displayed read is clipped, capture the full Markdown in the shell before editing. See [topic note examples](references/manual.md#maintain-topic-notes) and [partial inspection](references/manual.md#read-part-of-a-thread-note).
 

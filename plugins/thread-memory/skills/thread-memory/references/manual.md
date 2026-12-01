@@ -17,19 +17,19 @@ $ErrorActionPreference = 'Stop'
 
 Complete the [PowerShell setup](#powershell-setup) before running the examples.
 
-Follow the Skill to [resume after a reset](../SKILL.md#resume-after-a-context-reset) or [return to a saved topic](../SKILL.md#resume-a-saved-topic).
+Follow the Skill to [save a checkpoint before a reset](../SKILL.md#save-a-checkpoint-before-a-context-reset), [resume after a reset](../SKILL.md#resume-after-a-context-reset), or [return to a saved topic](../SKILL.md#resume-a-saved-topic).
 
-Use `--note main` for the thread-wide checkpoint and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
+Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
 To extract just the IDs in a script, use `& $cli memory topics @target | jq -r '.[].id'`.
 
-Create a topic only when a successful directory listing shows no matching note. Choose an ID absent from the listing because `memory write` replaces the note at an existing ID. The ID `main` is reserved for the checkpoint. IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
+Create a topic only when a successful directory listing shows no matching note. Choose an ID absent from the listing because `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
 A topic header has one nonblank, single-line `description` that says when to open the note. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The header counts toward the whole topic's 32 KiB limit. Truncation preserves the header when it fits and shortens the description if the header itself exceeds the limit.
 
 ```powershell
 $newId = 'comfyui-output'
-if ($newId -eq 'main') { throw 'The ID main is reserved for the checkpoint.' }
+if ($newId -eq 'main') { throw 'The ID main is reserved for the main note.' }
 $catalog = & $cli memory topics @target
 if ($catalog | ConvertFrom-Json | Where-Object id -eq $newId) {
     throw "Topic $newId already exists. Choose an unused ID or update the existing topic."
