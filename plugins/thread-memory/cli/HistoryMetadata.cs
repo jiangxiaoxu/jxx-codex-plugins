@@ -333,7 +333,7 @@ internal static class HistoryMetadata
                 checkpoint = row;
         }
         if (checkpoint is null)
-            throw new CliInputException($"no compaction checkpoint for window {window}");
+            throw new CliInputException($"no recorded boundary for window {window}");
 
         var cursor = args.One("--cursor");
         string? prefix = null;
@@ -343,10 +343,10 @@ internal static class HistoryMetadata
             var parts = cursor.Split(':', 3);
             if (parts.Length != 3 || parts[0] != "ci1" || parts[1].Length != 24
                 || !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out after))
-                throw new CliInputException("invalid checkpoint instruction cursor; use next_cursor");
+                throw new CliInputException("invalid instruction cursor. Use next_cursor");
             prefix = InstructionCursor(checkpoint, window, roles, item, start, end);
             if (prefix + after.ToString(CultureInfo.InvariantCulture) != cursor)
-                throw new CliInputException("checkpoint or instruction filters changed; start a new page");
+                throw new CliInputException("window boundary or instruction filters changed. Start a new page");
         }
 
         var output = new JsonArray();

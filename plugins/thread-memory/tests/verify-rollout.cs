@@ -117,6 +117,17 @@ async Task Help()
         "Source and storage:", "--salvage");
     DescribesTogether(tokens, "--cursor", "--by-response", "--by-summary");
 
+    string inspect = await HelpText("inspect", "--help");
+    DescribesTogether(inspect, "segments", "checkpoint_count", "window boundaries", "checkpoints", "five");
+    string windows = await HelpText("windows", "--help");
+    DescribesTogether(windows, "--window", "closed window", "open window", "current");
+    string instructions = await HelpText("instructions", "--help");
+    DescribesTogether(instructions, "system", "developer", "replacement history");
+    DescribesTogether(instructions, "--item", "checkpoint_item");
+    string recover = await HelpText("recover", "--help");
+    DescribesTogether(recover, "messages", "images", "replacement history");
+    DescribesTogether(recover, "--window", "latest boundary", "selected thread", "active rollout");
+
     async Task<string> HelpText(params string[] arguments)
     {
         var result = await Invoke("", arguments);

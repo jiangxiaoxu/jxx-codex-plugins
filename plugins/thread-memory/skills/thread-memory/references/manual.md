@@ -108,7 +108,7 @@ After a successful read, use one of these expressions for a named section, liter
 ```powershell
 $sections | Where-Object { $_.Groups['title'].Value -eq 'Progress' } |
     Select-Object -First 1 -ExpandProperty Value
-$noteLines | Select-String -SimpleMatch 'checkpoint_ready' | Select-Object LineNumber, Line
+$noteLines | Select-String -SimpleMatch 'Next steps' | Select-Object LineNumber, Line
 $noteLines | Select-Object -Skip 9 -First 11
 ```
 
@@ -272,7 +272,7 @@ Codex records a Token Budget context reset in the local rollout as a `compacted`
 
 ### Recover a missing detail
 
-Use `search` or `transcript` if you know the phrase or message. `recover` compares messages and images before the selected boundary with those retained in the recorded replacement history. A historical summary can express an omitted message in different words. Without `--window`, recovery uses the latest eligible boundary written by the selected thread in its active rollout. Pass a recovered `image_id` to `export-image --id ID --original` for full resolution.
+Use `search` or `transcript` if you know the phrase or message. `recover` compares messages and images before the selected boundary with those retained in the recorded replacement history. A historical summary can express an omitted message in different words. Without `--window`, recovery uses the latest window boundary written by the selected thread in its active rollout. Pass a recovered `image_id` to `export-image --id ID --original` for full resolution.
 
 ```powershell
 & $cli recover @source --max-images 0 --max-messages 4 --max-chars 1200 |

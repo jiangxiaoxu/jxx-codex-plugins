@@ -589,7 +589,7 @@ internal sealed class HistorySource
     {
         int wanted = -1;
         if (window != "current" && !int.TryParse(window, NumberStyles.None, CultureInfo.InvariantCulture, out wanted))
-            throw new CliInputException("--window expects a non-negative checkpoint number or current");
+            throw new CliInputException("--window expects a non-negative window number or current");
         Boundary? preceding = null;
         (Boundary? Start, Boundary? End)? result = null;
         int number = 0;
@@ -608,7 +608,7 @@ internal sealed class HistorySource
         }
         if (window == "current")
             return (preceding, null);
-        return result ?? throw new CliInputException($"no compaction checkpoint for window {window}");
+        return result ?? throw new CliInputException($"no recorded boundary for window {window}");
     }
 
     internal IEnumerable<HistoryRow> Rows(bool scoped = true, bool includeToolBodies = false, Action<HistoryRow>? observe = null,
@@ -778,10 +778,10 @@ internal sealed class HistorySource
         else if (scope.Window is { } window && window != "current")
         {
             if (!int.TryParse(window, NumberStyles.None, CultureInfo.InvariantCulture, out var selected))
-                throw new CliInputException("--window expects a non-negative checkpoint number or current");
+                throw new CliInputException("--window expects a non-negative window number or current");
             int match = checkpoints.FindLastIndex(checkpoint => checkpoint.Number == selected);
             if (match < 0)
-                throw new CliInputException($"no compaction checkpoint for window {window}");
+                throw new CliInputException($"no recorded boundary for window {window}");
             if (match > 0)
                 first = Math.Max(first, checkpoints[match - 1].Line + 1);
             last = Math.Min(last ?? checkpoints[match].Line, checkpoints[match].Line);
