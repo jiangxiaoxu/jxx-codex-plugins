@@ -288,6 +288,7 @@ internal static partial class Program
         int length = stdin.ReadAtLeast(initial, initial.Length, false);
         var value = WithoutBom(initial.AsSpan(0, length));
         bool truncated = false;
+        bool inputContainsText = false;
         using var topicHeader = topic && value.Length > MaxNoteBytes ? new MemoryStream() : null;
         int headerLines = 0;
         int lineBytes = 0;
@@ -295,17 +296,29 @@ internal static partial class Program
         int topicBodyBytes = 0;
         if (value.Length > MaxNoteBytes)
         {
+            byte[] buffer = new byte[initial.Length];
+            char[] chars = new char[Utf8.GetMaxCharCount(initial.Length)];
+            var decoder = Utf8.GetDecoder();
+            CheckText(value);
             CaptureTopicInput(value);
-            truncated = HasNoteContent(value[MaxNoteBytes..]);
-            byte[] buffer = new byte[65_536];
+            truncated = HasNonLineEndingBytes(value[MaxNoteBytes..]);
             int read;
             while ((read = stdin.Read(buffer)) != 0)
             {
                 var overflow = buffer.AsSpan(0, read);
-                truncated |= HasNoteContent(overflow);
+                CheckText(overflow);
+                truncated |= HasNonLineEndingBytes(overflow);
                 CaptureTopicInput(overflow);
             }
+            decoder.GetChars(ReadOnlySpan<byte>.Empty, chars, flush: true);
             value = value[..MaxNoteBytes];
+
+            void CheckText(ReadOnlySpan<byte> bytes)
+            {
+                // Keep decoding after the storage limit to validate the entire input.
+                int count = decoder.GetChars(bytes, chars, flush: false);
+                inputContainsText = inputContainsText || !MemoryExtensions.IsWhiteSpace(chars.AsSpan(0, count));
+            }
         }
 
         if (topicHeader is not null)
@@ -333,16 +346,16 @@ internal static partial class Program
         if (topic)
             return (Utf8.GetString(value), false);
 
-        if (truncated)
-        {
-            string summary = DecodeUtf8Prefix(value[..(MaxNoteBytes - Truncation.Length)]).TrimEnd('\r', '\n');
-            return (string.IsNullOrWhiteSpace(summary) ? Truncation.TrimStart() : summary + Truncation, true);
-        }
-
-        string markdown = Utf8.GetString(value).TrimEnd('\r', '\n');
+        string markdown = (truncated
+            ? DecodeUtf8Prefix(value[..(MaxNoteBytes - Truncation.Length)])
+            : Utf8.GetString(value)).TrimEnd('\r', '\n');
         if (string.IsNullOrWhiteSpace(markdown))
+        {
+            if (truncated && inputContainsText)
+                return (Truncation.TrimStart(), true);
             throw new ArgumentException("memory write requires a nonempty UTF-8 note on stdin");
-        return (markdown, false);
+        }
+        return (truncated ? markdown + Truncation : markdown, truncated);
 
         void CaptureTopicInput(ReadOnlySpan<byte> bytes)
         {
@@ -415,7 +428,7 @@ internal static partial class Program
     private static ReadOnlySpan<byte> WithoutBom(ReadOnlySpan<byte> bytes) =>
         bytes.StartsWith(Encoding.UTF8.Preamble) ? bytes[Encoding.UTF8.Preamble.Length..] : bytes;
 
-    private static bool HasNoteContent(ReadOnlySpan<byte> bytes) =>
+    private static bool HasNonLineEndingBytes(ReadOnlySpan<byte> bytes) =>
         bytes.IndexOfAnyExcept((byte)'\r', (byte)'\n') >= 0;
 
     private static int WriteDocument(JsonObject result) =>

@@ -136,8 +136,7 @@ internal static partial class HistoryChat
             JsonElement metadata = row.Value.Get("metadata");
             if ((role == "user" ? !user : role != "assistant" || !assistant) ||
                 (phase is not null && phase != recordedPhase) ||
-                metadata.Get("compaction_output").ValueKind == JsonValueKind.True ||
-                (metadata.Get("inherited_user_message").ValueKind == JsonValueKind.True && row.Origin != "inherited"))
+                metadata.Get("compaction_output").ValueKind == JsonValueKind.True)
                 return null;
             var content = ChatParts(payload, role == "user", recovery: false);
             body = string.Join('\n', content.Text);
@@ -252,11 +251,7 @@ internal static partial class HistoryChat
     {
         result["thread_id"] = row.OwnerThreadId;
         result["origin"] = row.Origin;
-        if (row.Copied)
-        {
-            result["forked_from_thread_id"] = row.Segment.Header.Text("forked_from_id");
-            result["timestamp_origin"] = "copied_at";
-        }
+        row.CopySource?.AddTo(result);
     }
 
     private static bool ContextPrefix(string text) =>

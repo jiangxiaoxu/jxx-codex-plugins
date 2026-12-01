@@ -158,19 +158,14 @@ internal static partial class RecordProjection
 
     internal static JsonObject Location(HistoryRow row)
     {
-        var physicalThread = row.Segment.Header.Text("id");
         var result = new JsonObject
         {
             ["rollout"] = Path.GetFileName(row.Path), ["path"] = row.Path, ["line"] = row.Line,
-            ["timestamp"] = row.Timestamp, ["thread_id"] = physicalThread, ["origin"] = row.Origin,
+            ["timestamp"] = row.Timestamp,
         };
+        HistoryChat.AddProvenance(row, result);
         if (row.Turn is not null)
             result["turn_id"] = row.Turn;
-        if (row.Copied)
-        {
-            result["forked_from_thread_id"] = row.Segment.Header.Text("forked_from_id");
-            result["timestamp_origin"] = "copied_at";
-        }
         return result;
     }
 

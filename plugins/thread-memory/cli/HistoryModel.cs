@@ -6,6 +6,18 @@ namespace ThreadMemoryCli;
 internal sealed record HistorySegment(
     string Path, string Id, JsonElement Header, long? EndOffset = null, long? EndOrdinal = null);
 
+internal readonly record struct HistoryCopySource(string? ForkParent, string? SpawnParent)
+{
+    internal void AddTo(JsonObject result)
+    {
+        result["timestamp_origin"] = "copied_at";
+        if (ForkParent is { Length: > 0 })
+            result["forked_from_thread_id"] = ForkParent;
+        else if (SpawnParent is { Length: > 0 })
+            result["copied_from_thread_id"] = SpawnParent;
+    }
+}
+
 internal sealed record HistoryRow(
     HistorySegment Segment, long Line, long Offset, JsonElement Value, string Digest, int Window,
     string? Turn, string? Cwd, string Origin, string? OwnerThreadId, long NextOffset = 0,
@@ -16,6 +28,8 @@ internal sealed record HistoryRow(
     internal string? ItemType => Payload.Text("type");
     internal string? Timestamp => Value.Text("timestamp");
     internal string Path => Segment.Path;
+    internal HistoryCopySource? CopySource => Copied
+        ? new(Segment.Header.Text("forked_from_id"), HistorySource.SpawnParent(Segment.Header)) : null;
     internal string Cursor => FormattableString.Invariant($"{Segment.Id}:{Line}");
 
     internal string Ref(string kind = "record", int? index = null, int? start = null, int? end = null) =>

@@ -278,10 +278,10 @@ internal static class HistoryMetadata
     internal static JsonObject Location(HistoryRow row) => new RowLocation(row).ToJson();
 
     private readonly record struct RowLocation(string Path, long Line, string? Timestamp, string? ThreadId,
-        string Origin, bool Copied, string? Parent)
+        string Origin, HistoryCopySource? CopySource)
     {
         internal RowLocation(HistoryRow row) : this(row.Path, row.Line, row.Timestamp, row.OwnerThreadId,
-            row.Origin, row.Copied, row.Copied ? row.Segment.Header.Text("forked_from_id") : null) { }
+            row.Origin, row.CopySource) { }
 
         internal JsonObject ToJson()
         {
@@ -293,11 +293,7 @@ internal static class HistoryMetadata
                 ["thread_id"] = ThreadId,
                 ["origin"] = Origin,
             };
-            if (Copied)
-            {
-                result["forked_from_thread_id"] = Parent;
-                result["timestamp_origin"] = "copied_at";
-            }
+            CopySource?.AddTo(result);
             return result;
         }
     }
@@ -349,11 +345,22 @@ internal static class HistoryMetadata
                 throw new CliInputException("window boundary or instruction filters changed. Start a new page");
         }
 
+        JsonElement replacement = checkpoint.Payload.Get("replacement_history");
+        if (replacement.ValueKind != JsonValueKind.Array)
+            return new JsonObject
+            {
+                ["window"] = window,
+                ["status"] = "no_replacement_history",
+                ["items"] = new JsonArray(),
+                ["next_cursor"] = null,
+                ["hint"] = $"Use read --window {window} --role system --role developer with the same source to inspect messages recorded before this boundary. Which instructions carried forward is unknown.",
+            };
+
         var output = new JsonArray();
         string? next = null;
         int index = -1;
         int last = -1;
-        foreach (var message in checkpoint.Payload.Get("replacement_history").Items())
+        foreach (var message in replacement.EnumerateArray())
         {
             index++;
             if (index <= after || (item is not null && item != index) || message.Text("type") != "message"
@@ -391,7 +398,7 @@ internal static class HistoryMetadata
             last = index;
         }
 
-        return new JsonObject { ["window"] = window, ["items"] = output, ["next_cursor"] = next };
+        return new JsonObject { ["window"] = window, ["status"] = "ok", ["items"] = output, ["next_cursor"] = next };
     }
 
     private static IEnumerable<string> InstructionParts(JsonElement message)

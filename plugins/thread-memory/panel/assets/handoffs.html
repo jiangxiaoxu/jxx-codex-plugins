@@ -304,7 +304,7 @@
 <body>
   <main data-view="directory">
     <header>
-      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.93</span></h1>
+      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.94</span></h1>
       <div class="actions">
         <button id="retry-connection" type="button" hidden>Retry connection</button>
         <button id="refresh" type="button" title="Refresh the directory and selected note" disabled>Refresh</button>
@@ -1064,7 +1064,7 @@
         const indexAvailable = result.spawn_index_available !== false;
         renderRows(rows, Boolean(query) || archiveStatus !== "all", sortBy, preservePosition, indexAvailable);
         byId("results-count").textContent = result.total ? result.total + (result.total === 1 ? " thread" : " threads") : "";
-        setStatus(indexAvailable ? "" : spawnIndexUnavailable, !indexAvailable);
+        setStatus(indexAvailable ? "" : result.index_warning || spawnIndexUnavailable, !indexAvailable);
       } catch (error) {
         if (listRequest !== revision) return;
         if (listStale || renderedRows === undefined) byId("results-count").textContent = "";
@@ -1106,7 +1106,7 @@
         if (revision !== childRequest) return;
         if (result.spawn_index_available === false) {
           childRefreshNeeded = true;
-          throw new Error(spawnIndexUnavailable);
+          throw new Error(result.index_warning || spawnIndexUnavailable);
         }
         const haveChildNote = activeThread?.thread_id !== activeMain.thread_id && loadedNote;
         if (result.note_store_available === false && (activeMain.latest_at || renderedChildren?.hasNotes || haveChildNote)) {

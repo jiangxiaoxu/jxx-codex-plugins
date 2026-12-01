@@ -32,12 +32,16 @@ try
     Console.WriteLine("Passed command help layout and usage guidance.");
     await IndexedHistory();
     Console.WriteLine("Passed scoped history, references, and latest messages after append.");
+    await InstructionHistory();
+    Console.WriteLine("Passed instruction snapshot availability, filtering, and paging.");
     await CompactReferenceGolden();
     Console.WriteLine("Passed the 0.1.87 compact hit reference wire vector.");
     await UnicodeSearch();
     Console.WriteLine("Passed Unicode regex hits and reference round-trips.");
     await ForkHistory();
     Console.WriteLine("Passed physical fork cutoff, compressed inherited references, and copied subagent provenance.");
+    await RetainedSubagentHistory();
+    Console.WriteLine("Passed retained parent messages in fresh subagents, including indexed lookups.");
     await LegacyForkRecovery();
     Console.WriteLine("Passed legacy fork recovery and history origin scopes.");
     await DamagedHistory();
@@ -46,6 +50,8 @@ try
     Console.WriteLine("Passed tool metadata privacy, typed JSON values, and line-range reads.");
     await CompactionRecovery();
     Console.WriteLine("Passed recovery of generated images and asynchronous assistant messages.");
+    await RealtimeAndMcpRecovery();
+    Console.WriteLine("Passed role-aware voice transcript and MCP image recovery.");
     return 0;
 }
 catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -124,6 +130,7 @@ async Task Help()
     string instructions = await HelpText("instructions", "--help");
     DescribesTogether(instructions, "system", "developer", "replacement history");
     DescribesTogether(instructions, "--item", "checkpoint_item");
+    DescribesTogether(instructions, "no_replacement_history", "read --window N");
     string recover = await HelpText("recover", "--help");
     DescribesTogether(recover, "messages", "images", "replacement history");
     DescribesTogether(recover, "--window", "latest boundary", "selected thread", "active rollout");
@@ -150,6 +157,47 @@ async Task Help()
     static void DescribesTogether(string help, params string[] terms) =>
         Require(help.Split('\n').Any(line => terms.All(term => line.Contains(term, StringComparison.Ordinal))),
             $"Help should explain how {string.Join(", ", terms)} work together.");
+}
+
+async Task InstructionHistory()
+{
+    string thread = Guid.NewGuid().ToString();
+    JsonObject Instruction(string role, string text) => new()
+    {
+        ["type"] = "message", ["role"] = role,
+        ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = text }),
+    };
+    File.WriteAllText(RolloutPath(sessions, thread), string.Concat(
+        Record(1, "session_meta", new JsonObject { ["id"] = thread, ["cwd"] = home }),
+        Record(2, "response_item", Instruction("developer", "Before the boundary")),
+        Checkpoint(3, 1),
+        Record(4, "compacted", new JsonObject { ["window_number"] = 2, ["replacement_history"] = new JsonArray() }),
+        Record(5, "compacted", new JsonObject
+        {
+            ["window_number"] = 3,
+            ["replacement_history"] = new JsonArray(Instruction("system", "First"), Instruction("system", "Second")),
+        })), utf8);
+
+    JsonElement missing = await Query(thread, ["instructions", "--window", "1"]);
+    Require(missing.GetProperty("status").GetString() == "no_replacement_history" &&
+        missing.GetProperty("items").GetArrayLength() == 0 && missing.GetProperty("next_cursor").ValueKind == JsonValueKind.Null &&
+        missing.GetProperty("hint").GetString()!.Contains("read --window 1", StringComparison.Ordinal),
+        "A boundary without replacement history should direct the reader to records from that window.");
+    ExpectLines(await Query(thread, ["read", "--window", "1", "--role", "system", "--role", "developer"]), 2);
+
+    JsonElement empty = await Query(thread, ["instructions", "--window", "2"]);
+    JsonElement filtered = await Query(thread, ["instructions", "--window", "3", "--role", "developer"]);
+    foreach (var page in new[] { empty, filtered })
+        Require(page.GetProperty("status").GetString() == "ok" && page.GetProperty("items").GetArrayLength() == 0,
+            "Available replacement history with no selected messages should report an empty successful page.");
+
+    JsonElement first = await Query(thread, ["instructions", "--window", "3", "--limit", "1"]);
+    string cursor = first.GetProperty("next_cursor").GetString()!;
+    JsonElement second = await Query(thread, ["instructions", "--window", "3", "--limit", "1", "--cursor", cursor]);
+    Require(Item(first).GetProperty("text").GetString() == "First" && Item(second).GetProperty("text").GetString() == "Second" &&
+        second.GetProperty("status").GetString() == "ok" && second.GetProperty("next_cursor").ValueKind == JsonValueKind.Null,
+        "The recorded instruction selection should page in replacement history order.");
+    await ExpectError(thread, ["instructions", "--window", "1", "--cursor", cursor], "invalid_input");
 }
 
 async Task IndexedHistory()
@@ -406,6 +454,61 @@ async Task ForkHistory()
     }
 }
 
+async Task RetainedSubagentHistory()
+{
+    string parent = Guid.NewGuid().ToString();
+    string child = Guid.NewGuid().ToString();
+    var copy = JsonNode.Parse(Message(3, "shared phrase from parent"))!;
+    copy["payload"]!["content"]!.AsArray().Insert(1, new JsonObject
+    {
+        ["type"] = "input_image", ["image_url"] = "parent.png",
+    });
+    copy["metadata"] = new JsonObject
+    {
+        ["inherited_user_message"] = true,
+        ["retain_across_windows"] = true,
+        ["retained_source"] = new JsonObject
+        {
+            ["id"] = new JsonObject { ["role"] = "user", ["turn_id"] = "parent-turn", ["message_id"] = "parent-message" },
+            ["revision"] = "r1", ["complete"] = true,
+        },
+    };
+    File.WriteAllText(RolloutPath(sessions, child), Record(1, "session_meta", new JsonObject
+    {
+        ["id"] = child, ["cwd"] = home,
+        ["source"] = new JsonObject
+        {
+            ["subagent"] = new JsonObject { ["thread_spawn"] = new JsonObject { ["parent_thread_id"] = parent } },
+        },
+    }) + Record(2, "event_msg", new JsonObject { ["type"] = "turn_started", ["turn_id"] = "child-turn" })
+        + copy.ToJsonString() + "\n" + Message(4, "shared phrase from child"), utf8);
+
+    foreach (string[] scope in new string[][] { [], ["--since", Stamp(1)] })
+    {
+        JsonElement inherited = await Query(child, ["search", "shared phrase", "--origin", "inherited", .. scope]);
+        ExpectLines(inherited, 3);
+        JsonElement transcript = await Query(child, ["transcript", "--origin", "inherited", .. scope]);
+        ExpectLines(transcript, 3);
+        JsonElement reopened = await Query(child, ["read", "--ref", Item(transcript).GetProperty("ref").GetString()!]);
+        string oldRef = LegacyReference.Create(Item(inherited).GetProperty("path").GetString()!, 3, "record", home);
+        JsonElement saved = await Query(child, ["read", "--ref", oldRef]);
+        JsonElement image = Item(await Query(child, ["attachments", "--ref", oldRef]));
+        Require(image.GetProperty("path").GetString() == "parent.png" && !image.TryGetProperty("resolved_path", out _),
+            "A saved ref must reach the retained attachment without resolving its relative path in the child thread.");
+        foreach (var result in new[] { Item(inherited), Item(transcript), Item(reopened), Item(saved) })
+        {
+            Require(result.GetProperty("thread_id").GetString() == child && result.GetProperty("origin").GetString() == "inherited"
+                && result.GetProperty("copied_from_thread_id").GetString() == parent && !result.TryGetProperty("forked_from_thread_id", out _)
+                && result.GetProperty("timestamp_origin").GetString() == "copied_at" && result.GetProperty("turn_id").GetString() == "parent-turn",
+                "A retained parent message lost its source or was attributed to the child's turn.");
+        }
+        ExpectLines(await Query(child, ["search", "shared phrase", "--origin", "current", .. scope]), 4);
+        JsonElement current = await Query(child, ["transcript", "--origin", "current", .. scope]);
+        ExpectLines(current, 4);
+        Require(Item(current).GetProperty("turn_id").GetString() == "child-turn", "A retained copy interrupted the child's turn.");
+    }
+}
+
 async Task LegacyForkRecovery()
 {
     string parent = Guid.NewGuid().ToString();
@@ -628,6 +731,88 @@ async Task CompactionRecovery()
     {
         ["type"] = "image_generation_call", ["status"] = "completed", ["result"] = result,
     };
+}
+
+async Task RealtimeAndMcpRecovery()
+{
+    const string missingImage = "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAGCAYAAAD37n+BAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAWSURBVChTY/i/lOE/KZgBXYAQHg4aACHFvdn3n82xAAAAAElFTkSuQmCC";
+    const string retainedImage = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/OeYAAAAASUVORK5CYII=";
+    string thread = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, thread),
+        Record(1, "session_meta", new JsonObject { ["id"] = thread }) +
+        Record(2, "realtime_item", new JsonObject
+        {
+            ["type"] = "transcript_segment", ["role"] = "user", ["text"] = "Missing voice request",
+        }) +
+        Record(3, "realtime_item", new JsonObject
+        {
+            ["type"] = "transcript_segment", ["role"] = "user", ["text"] = "Shared words",
+        }) +
+        Record(4, "realtime_item", new JsonObject
+        {
+            ["type"] = "frame", ["channels"] = new JsonObject
+            {
+                ["voice_transcript"] = new JsonObject { ["role"] = "assistant", ["text"] = "Shared words" },
+            },
+        }) +
+        Record(5, "event_msg", new JsonObject
+        {
+            ["type"] = "mcp_tool_call_end", ["call_id"] = "call-mcp",
+            ["result"] = new JsonObject { ["Ok"] = new JsonObject
+            {
+                ["content"] = new JsonArray(
+                    new JsonObject { ["type"] = "image", ["mimeType"] = "image/png", ["data"] = retainedImage },
+                    new JsonObject { ["type"] = "image", ["mimeType"] = "image/png", ["data"] = missingImage },
+                    new JsonObject { ["type"] = "image", ["mimeType"] = "image/svg+xml", ["data"] = "PHN2Zy8+" }),
+            } },
+        }) +
+        Record(6, "event_msg", new JsonObject
+        {
+            ["type"] = "item_completed", ["item"] = new JsonObject
+            {
+                ["type"] = "McpToolCall", ["id"] = "call-mcp", ["result"] = new JsonObject
+                {
+                    ["content"] = new JsonArray(new JsonObject
+                    {
+                        ["type"] = "resource",
+                        ["resource"] = new JsonObject { ["mimeType"] = "image/png", ["blob"] = missingImage },
+                    }),
+                },
+            },
+        }) +
+        Record(7, "compacted", new JsonObject
+        {
+            ["window_number"] = 1, ["replacement_history"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "message", ["role"] = "user",
+                ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = "Shared words" }),
+            }, new JsonObject
+            {
+                ["type"] = "function_call_output", ["call_id"] = "call-mcp",
+                ["output"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "input_image", ["image_url"] = "data:image/png;base64," + retainedImage,
+                }),
+            }),
+        }), utf8);
+
+    JsonElement recovery = await Query(thread, ["recover"]);
+    JsonElement messages = recovery.GetProperty("messages");
+    Require(recovery.GetProperty("status").GetString() == "ok" && recovery.GetProperty("candidate_count").GetInt32() == 2
+        && messages.GetArrayLength() == 2 && messages[0].GetProperty("line").GetInt32() == 2
+        && messages[0].GetProperty("role").GetString() == "user" && messages[0].GetProperty("text").GetString() == "Missing voice request"
+        && messages[1].GetProperty("line").GetInt32() == 4 && messages[1].GetProperty("role").GetString() == "assistant"
+        && messages[1].GetProperty("text").GetString() == "Shared words",
+        "Recovery should match voice transcripts to retained messages by role and body.");
+    JsonElement images = recovery.GetProperty("image_records");
+    Require(recovery.GetProperty("image_candidate_count").GetInt32() == 2 && images.GetArrayLength() == 2
+        && images[0].GetProperty("line").GetInt32() == 5 && images[0].GetProperty("images")[0].GetProperty("part").GetInt32() == 2
+        && images[1].GetProperty("line").GetInt32() == 6 && images[1].GetProperty("role").GetString() == "tool",
+        "Recovery should include each event-only MCP image once and exclude the retained MCP image.");
+    string id = images[1].GetProperty("images")[0].GetProperty("image_id").GetString()!;
+    var exported = await Query(thread, ["export-image", "--id", id, "--original", "--output-dir", Path.Combine(home, "mcp-recovery")]);
+    string file = exported.GetProperty("images")[0].GetProperty("original_file").GetString()!;
+    Require(File.ReadAllBytes(file).SequenceEqual(Convert.FromBase64String(missingImage)), "Recovered MCP image ID returned wrong content.");
 }
 
 async Task<JsonElement> Query(string thread, string[] arguments, string? stdin = null)

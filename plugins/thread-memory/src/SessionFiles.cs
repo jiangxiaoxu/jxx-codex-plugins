@@ -141,7 +141,7 @@ internal static class SessionFiles
         bool authoritative;
         try
         {
-            string? database = ActiveStateDatabase(home);
+            string? database = ActiveStateDatabase(home, out _);
             if (database is null || !File.Exists(database))
                 return null;
 
@@ -186,8 +186,9 @@ internal static class SessionFiles
         return null;
     }
 
-    internal static string? ActiveStateDatabase(string home)
+    internal static string? ActiveStateDatabase(string home, out string? pathWarning)
     {
+        pathWarning = null;
         TomlTable config;
         try
         {
@@ -210,7 +211,13 @@ internal static class SessionFiles
         if (string.IsNullOrEmpty(environment))
             return Path.Combine(home, StateDatabaseName);
         environment = ExpandUser(environment);
-        return Path.IsPathFullyQualified(environment) ? Path.Combine(environment, StateDatabaseName) : null;
+        if (Path.IsPathFullyQualified(environment))
+            return Path.Combine(environment, StateDatabaseName);
+
+        // Codex resolves this value against its configured cwd, which can differ from the plugin's cwd.
+        pathWarning = "Set CODEX_SQLITE_HOME to the absolute path of the Codex index directory, "
+            + "or set sqlite_home in $CODEX_HOME/config.toml. The current CODEX_SQLITE_HOME is relative to the Codex working directory.";
+        return null;
     }
 
     private static TomlTable ReadConfig(string home)

@@ -181,6 +181,7 @@ internal static class CliHelp
         "tokens" => ("Report token usage totals or page through usage details.",
             ["--window current", "--window current --by-response --limit 5"],
             "Totals are returned by default. Add --by-response or --by-summary for .items and next_cursor.\n" +
+            "If responses_with_usage.total_tokens is below response_count, totals.total_tokens covers only part of the recorded usage.\n" +
             "With --cursor, repeat the same scope and the same --by-response or --by-summary mode."),
         "inventory" => ("Count rollout records by type and role.", ["--window current --limit 10"],
             "JSON .items contains grouped counts and example.ref. Use read --ref REF to inspect that record."),
@@ -209,7 +210,10 @@ internal static class CliHelp
             "Find candidates with search RECORDED_ID --role tool, then compare the full call_id or item_id.\n" +
             "JSON text is in .items[].text. Use --pointer for a typed .value."),
         "instructions" => ("Read system or developer messages from a window's recorded replacement history.", ["--window 2 --role developer --limit 5"],
-            "Find window numbers with windows. JSON .items[].checkpoint_item is the index accepted by --item."),
+            "Find window numbers with windows. JSON .items[].checkpoint_item is the index accepted by --item.\n" +
+            "Check .status. With ok, an empty .items array means the selection matched no instruction text.\n" +
+            "With no_replacement_history, use read --window N --role system --role developer on the same source.\n" +
+            "These records show messages before the boundary. Which instructions carried forward is unknown."),
         "transcript" => ("Read recorded user and assistant messages.", ["--last 6", "--limit 6", "--limit 6 --cursor CURSOR"],
             "Recent messages: --last N returns the tail, with next_cursor set to null in JSON. Omit --cursor.\n" +
             "Forward pages: use --limit and continue the same query with --cursor. Omit --last.\n" +

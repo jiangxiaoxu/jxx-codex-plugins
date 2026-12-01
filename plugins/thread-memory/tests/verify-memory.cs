@@ -111,12 +111,29 @@ async Task VerifyBounds(string home)
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
 
     const string FailurePrefix = "Failed [invalid_input]: ";
-    CliResult error = await Invoke(home, thread, ["write", "--note", "main"], "\r\n \t\r\n");
-    string failure = error.Stderr.TrimEnd('\r', '\n');
-    Require(error.ExitCode == 1 && error.Stdout.Length == 0 && !failure.Contains('\n') &&
-        failure.StartsWith(FailurePrefix, StringComparison.Ordinal) && failure.Length > FailurePrefix.Length,
-        "An empty write did not return a single plain-text error with a reason on stderr.");
-    AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
+    string longSpaces = new(' ', Limit * 3);
+    string longUnicodeWhitespace = "\uFEFF\t" + string.Concat(Enumerable.Repeat("\u00a0\u2003\u3000\r\n", Limit));
+    foreach (string blank in new[] { "\r\n \t\r\n", longSpaces, longUnicodeWhitespace })
+    {
+        CliResult error = await Invoke(home, thread, ["write", "--note", "main"], blank);
+        Require(error.ExitCode == 1 && error.Stdout.Length == 0 &&
+            error.Stderr.TrimEnd('\r', '\n') == FailurePrefix + "memory write requires a nonempty UTF-8 note on stdin",
+            "A blank write did not return the expected invalid_input error.");
+        AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
+    }
+
+    foreach (byte[] invalidTail in new byte[][] { [0xff], [0xe2, 0x82] })
+    {
+        byte[] invalidNote = [.. Encoding.UTF8.GetBytes(Heading + longSpaces), .. invalidTail];
+        CliResult error = await Invoke(home, thread, ["write", "--note", "main"], stdin: null, rawInput: invalidNote);
+        Require(error.ExitCode == 1 && error.Stdout.Length == 0 && error.Stderr.StartsWith(FailurePrefix, StringComparison.Ordinal),
+            "A truncated write accepted malformed UTF-8 in the discarded tail.");
+        AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
+    }
+
+    string marker = TruncationMarker.TrimStart();
+    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: longSpaces + Multibyte), marker, truncated: true);
+    AssertRead(await Query(home, thread, ["read", "--note", "main"]), marker);
 }
 
 async Task VerifyTopics(string home)
@@ -411,7 +428,16 @@ async Task VerifyTopicFork(string home)
         AssertRead(await Query(home, malformed, ["read", "--note", "unrelated"]), unrelated);
     }
 
+    const string InheritedMain = "Source main at the middle fork's birth.";
+    AssertSaved(await Query(home, parent, ["write", "--note", "main"], stdin: InheritedMain), InheritedMain);
     string uncertain = MakeRollout(home, parent, DateTime.UtcNow.ToString("O"));
+    string earlyBirthInMiddle = DateTime.UtcNow.ToString("O");
+    string earlyFromMiddle = MakeRollout(home, uncertain, earlyBirthInMiddle);
+    string earlyAttached = MakeRollout(home, uncertain, earlyBirthInMiddle);
+    string attachedPath = Path.Combine(home, "sessions", $"rollout-2026-01-01T00-00-00-{earlyAttached}.jsonl");
+    var attachedHeader = JsonNode.Parse(File.ReadAllText(attachedPath))!;
+    attachedHeader["payload"]!["attached_thread"] = true;
+    File.WriteAllText(attachedPath, attachedHeader.ToJsonString() + '\n');
     string originalPath = Path.Combine(home, "sessions", $"rollout-2026-01-01T00-00-00-{uncertain}.jsonl");
     string revertPath = Path.ChangeExtension(originalPath, null) + $"_{Guid.NewGuid():D}.jsonl";
     File.Move(originalPath, revertPath);
@@ -422,6 +448,7 @@ async Task VerifyTopicFork(string home)
     const string OwnMain = "Main note updated before the original fork rollout was restored.";
     await Query(home, uncertain, ["write", "--note", "main"], stdin: OwnMain);
     AssertRead(await Query(home, uncertain, ["read", "--note", "main"]), OwnMain);
+    string lateFromMiddle = MakeRollout(home, uncertain, DateTime.UtcNow.ToString("O"));
 
     sql.Parameters.Clear();
     sql.CommandText = "SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $uncertain";
@@ -429,16 +456,49 @@ async Task VerifyTopicFork(string home)
     Require(sql.ExecuteScalar() is 0L, "The fallback main writes incorrectly marked the fork topics initialized.");
 
     string laterUnrelated = Topic("Updated after the uncertain fork", "The source revision is newer than the fork.");
+    const string LaterSourceMain = "A later source edit must stay out of the restored birth revision.";
+    AssertSaved(await Query(home, parent, ["write", "--note", "main"], stdin: LaterSourceMain), LaterSourceMain);
     await AssertTopicSaved(home, parent, "unrelated", laterUnrelated, created: false);
     await Query(home, parent, ["delete", "unrelated"]);
     AssertTopics(await Query(home, parent, ["topics"]));
     await AssertMemoryError(home, parent, ["read", "--note", "unrelated"], "note_not_found");
 
     File.Move(revertPath, originalPath);
+    AssertRead(await Query(home, earlyAttached, ["read", "--note", "main"]), InheritedMain);
+    AssertTopics(await Query(home, earlyAttached, ["topics"]));
+    AssertRead(await Query(home, earlyFromMiddle, ["read", "--note", "main"]), InheritedMain);
+    AssertRead(await Query(home, earlyFromMiddle, ["read", "--note", "unrelated"]), unrelated);
+    AssertRead(await Query(home, lateFromMiddle, ["read", "--note", "main"]), OwnMain);
+    AssertRead(await Query(home, lateFromMiddle, ["read", "--note", "unrelated"]), unrelated);
     AssertRead(await Query(home, uncertain, ["read", "--note", "main"]), OwnMain);
     AssertTopics(await Query(home, uncertain, ["topics"]), ("unrelated", Unrelated));
     AssertRead(await Query(home, uncertain, ["read", "--note", "unrelated"]), unrelated);
     Require(sql.ExecuteScalar() is 1L, "The recovered fork did not persist its completed topic snapshot marker.");
+
+    // Reproduce the persisted old state: topics were copied, the middle fork has
+    // only later explicit main writes, and an early descendant already copied NULL.
+    sql.Parameters.AddWithValue("$baseline", InheritedMain);
+    sql.Parameters.AddWithValue("$early", earlyFromMiddle);
+    sql.CommandText = """
+        DELETE FROM memory_revisions WHERE thread_id = $uncertain AND summary = $baseline;
+        UPDATE memory_revisions SET summary = NULL, updated_us = effective_us WHERE thread_id = $early;
+        """;
+    Require(sql.ExecuteNonQuery() == 2, "Could not reconstruct the two pre-fix main timelines.");
+    string pendingFromMiddle = MakeRollout(home, uncertain, earlyBirthInMiddle);
+    using (File.Open(originalPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        await AssertMemoryError(home, pendingFromMiddle, ["read", "--note", "main"], "invalid_input");
+    AssertRead(await Query(home, pendingFromMiddle, ["read", "--note", "main"]), InheritedMain);
+    AssertRead(await Query(home, earlyFromMiddle, ["read", "--note", "main"]), "");
+    AssertRead(await Query(home, uncertain, ["read", "--note", "main"]), OwnMain);
+    sql.CommandText = "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $uncertain AND note_id = 'unrelated'";
+    Require(sql.ExecuteScalar() is 1L, "Repairing a main baseline copied the topic snapshot twice.");
+
+    string laterWriter = MakeRollout(home);
+    string fromEmptyRoot = MakeRollout(home, laterWriter, DateTime.UtcNow.ToString("O"));
+    AssertSaved(await Query(home, laterWriter, ["write", "--note", "main"], stdin: OwnMain), OwnMain);
+    string rootPath = Path.Combine(home, "sessions", $"rollout-2026-01-01T00-00-00-{laterWriter}.jsonl");
+    File.Delete(rootPath);
+    AssertRead(await Query(home, fromEmptyRoot, ["read", "--note", "main"]), "");
 }
 
 async Task VerifyLockedFork(string home)
@@ -548,7 +608,7 @@ async Task<string> Query(string home, string thread, string[] arguments, string?
     return result.Stdout;
 }
 
-async Task<CliResult> Invoke(string home, string thread, string[] arguments, string? stdin)
+async Task<CliResult> Invoke(string home, string thread, string[] arguments, string? stdin, byte[]? rawInput = null)
 {
     var utf8 = new UTF8Encoding(false, true);
     var start = new ProcessStartInfo(cli)
@@ -570,7 +630,9 @@ async Task<CliResult> Invoke(string home, string thread, string[] arguments, str
     Task<string> stderr = process.StandardError.ReadToEndAsync();
     try
     {
-        if (stdin is not null)
+        if (rawInput is not null)
+            await process.StandardInput.BaseStream.WriteAsync(rawInput, timeout.Token);
+        else if (stdin is not null)
             await process.StandardInput.WriteAsync(stdin.AsMemory(), timeout.Token);
         process.StandardInput.Close();
         await process.WaitForExitAsync(timeout.Token);
