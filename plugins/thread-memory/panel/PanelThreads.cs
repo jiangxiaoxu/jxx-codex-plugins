@@ -35,15 +35,15 @@ internal static class PanelThreads
 
     private const string ActiveNoteTimesQuery = """
         WITH threads AS (SELECT thread_id FROM memory_revisions UNION SELECT thread_id FROM handoffs)
-        SELECT threads.thread_id, memory.updated_us, handoff.saved_at, 0 FROM threads
+        SELECT threads.thread_id, memory.updated_us, handoff.saved_at FROM threads
         """ + "\n" + NoteJoins + """
 
         WHERE cleared.thread_id IS NULL AND (memory.summary <> '' OR handoff.window IS NOT NULL)
         UNION ALL
-        SELECT topic.thread_id, MAX(topic.updated_us), NULL, 1
+        SELECT topic.thread_id, MAX(topic.updated_us), NULL
         FROM topic_revisions AS topic
         LEFT JOIN cleared_threads AS cleared ON cleared.thread_id = topic.thread_id
-        WHERE $include_topics AND cleared.thread_id IS NULL AND topic.archived = 0
+        WHERE cleared.thread_id IS NULL AND topic.archived = 0
           AND topic.revision = (
               SELECT latest.revision FROM topic_revisions AS latest
               WHERE latest.thread_id = topic.thread_id AND latest.note_id = topic.note_id
@@ -52,7 +52,7 @@ internal static class PanelThreads
         GROUP BY topic.thread_id
         """;
 
-    private sealed record ListedNote(string ThreadId, string UpdatedAt, long SortAt, bool Inherited = false, bool Topic = false);
+    private sealed record ListedNote(string ThreadId, string UpdatedAt, long SortAt, bool Inherited = false);
     private sealed record SpawnLink(string ParentId, bool Indexed, bool Attached);
 
     private static (int Limit, int Page, string Query) ListArguments(JsonElement args)
@@ -84,7 +84,7 @@ internal static class PanelThreads
         string? selected = args.TryGetProperty("selected_thread_id", out var selectedArg) ? PanelFiles.ThreadId(selectedArg) : null;
         string? exact = query.Length == 36 && Guid.TryParseExact(query, "D", out var uuid) ? uuid.ToString("D") : null;
 
-        var notes = ReadNoteTimes(new HookStore(home), includeTopics: true);
+        var notes = ReadNoteTimes(new HookStore(home));
         var links = ReadSpawnLinks(home);
         Dictionary<string, (ListedNote Latest, int ChildCount)> groups = new(StringComparer.Ordinal);
         foreach (var note in notes ?? [])
@@ -92,7 +92,7 @@ internal static class PanelThreads
             string id = note.ThreadId;
             var child = links?.GetValueOrDefault(id);
             string? root = links is null ? id : RootOf(id, links);
-            if (child is { Indexed: false } || root is null || (note.Topic && child is not null))
+            if (child is { Indexed: false } || root is null)
                 continue;
             int childCount = child is null ? 0 : 1;
             if (groups.TryGetValue(root, out var group))
@@ -194,8 +194,8 @@ internal static class PanelThreads
                     foreach (string id in HistoricalNoteIds(connection, ancestorCutoffs.Values.Max()))
                         if (links.TryGetValue(id, out var link) && link.Indexed && RootOf(id, links) is { } ancestor
                             && ancestorCutoffs.TryGetValue(ancestor, out long cutoff)
-                            && HistoricalChild(connection, id, cutoff) is { } historical)
-                            notes.Add(new ListedNote(id, NoteTimestamp(historical.UpdatedUs), historical.UpdatedUs, Inherited: true));
+                            && HistoricalNoteTime(connection, id, cutoff) is long historical)
+                            notes.Add(new ListedNote(id, NoteTimestamp(historical), historical, Inherited: true));
                 }
             }
         }
@@ -256,14 +256,9 @@ internal static class PanelThreads
     internal static JsonObject Read(string home, JsonElement args)
     {
         string identifier = PanelFiles.ThreadId(SessionFiles.Property(args, "thread_id"));
-        var forkArg = SessionFiles.Property(args, "from_fork");
-        string? fork = forkArg.ValueKind == JsonValueKind.Undefined ? null : PanelFiles.ThreadId(forkArg);
+        string? fork = FromFork(args);
         if (PanelNotes.NoteId(args) is { } noteId)
-        {
-            if (fork is not null)
-                throw new ArgumentException("A topic note cannot use an inherited subagent snapshot.");
-            return PanelNotes.ReadTopic(home, identifier, noteId);
-        }
+            return PanelNotes.ReadTopic(home, identifier, noteId, fork);
 
         var store = new HookStore(home);
         bool verifiedMain = fork is null && IsVerifiedMain(home, identifier);
@@ -282,25 +277,15 @@ internal static class PanelThreads
 
         string? summary = null;
         string? updated = null;
+        long? cutoff = null;
         using var connection = store.OpenRead();
         if (fork is not null)
         {
-            var links = ReadSpawnLinks(home)
-                ?? throw new InvalidDataException("The Codex subagent index is unavailable. Refresh the panel or try again later.");
-            if (links.TryGetValue(identifier, out var link) && link.Indexed
-                && RootOf(identifier, links) is { } ancestor && ancestor != fork)
+            cutoff = HistoricalCutoff(home, identifier, fork);
+            if (cutoff is long at && connection is not null && HistoricalChild(connection, identifier, at) is { } historical)
             {
-                var (cutoffs, status) = ForkCutoffs(home, fork, links);
-                if (cutoffs.TryGetValue(ancestor, out long cutoff))
-                {
-                    if (connection is not null && HistoricalChild(connection, identifier, cutoff) is { } historical)
-                    {
-                        summary = historical.Summary;
-                        updated = NoteTimestamp(historical.UpdatedUs);
-                    }
-                }
-                else if (status is "partial" or "unavailable")
-                    throw new InvalidDataException("The fork ancestry could not be fully verified. Refresh the panel or try again later.");
+                summary = historical.Summary;
+                updated = NoteTimestamp(historical.UpdatedUs);
             }
         }
         else if (connection is not null)
@@ -319,18 +304,55 @@ internal static class PanelThreads
                 updated = row.IsDBNull(1) ? row.GetString(2) : NoteTimestamp(row.GetInt64(1));
             }
         }
+        bool available = !string.IsNullOrEmpty(summary);
+        bool? hasTopics = null;
+        bool? scopeAvailable = true;
+        if (!available && connection is not null)
+        {
+            if (fork is not null)
+                hasTopics = cutoff is long at && PanelNotes.LatestTopicTime(connection, identifier, at) is not null;
+            else
+            {
+                scopeAvailable = verifiedMain ? true : IsVerifiedChild(home, identifier);
+                if (scopeAvailable is bool verified)
+                    hasTopics = verified && PanelNotes.LatestTopicTime(connection, identifier) is not null;
+            }
+        }
         return new PanelNote(identifier, summary, updated).Result(
-            available: connection is not null || verifiedMain ? !string.IsNullOrEmpty(summary) : null,
-            lastRead: fork is null && connection is not null && !string.IsNullOrEmpty(summary)
-                ? LastReadAt(connection, identifier) : null);
+            available: verifiedMain || (connection is not null && scopeAvailable.HasValue) ? available : null,
+            lastRead: fork is null && connection is not null && available ? LastReadAt(connection, identifier) : null,
+            hasTopics: hasTopics);
     }
 
     private static JsonObject MainNoteResponse(HookStore store, string identifier, ThreadMemory.Note? note)
     {
         bool available = !string.IsNullOrEmpty(note?.Summary);
-        using var connection = available ? store.OpenRead() : null;
+        using var connection = store.OpenRead();
         return new PanelNote(identifier, note?.Summary, available ? NoteTimestamp(note!.UpdatedUs) : null)
-            .Result(available, connection is null ? null : LastReadAt(connection, identifier));
+            .Result(available, available && connection is not null ? LastReadAt(connection, identifier) : null,
+                available ? null : connection is not null && PanelNotes.LatestTopicTime(connection, identifier) is not null);
+    }
+
+    internal static string? FromFork(JsonElement args)
+    {
+        var fork = SessionFiles.Property(args, "from_fork");
+        return fork.ValueKind == JsonValueKind.Undefined ? null : PanelFiles.ThreadId(fork);
+    }
+
+    internal static long? HistoricalCutoff(string home, string identifier, string fork)
+    {
+        var links = ReadSpawnLinks(home)
+            ?? throw new InvalidDataException("The Codex subagent index is unavailable. Refresh the panel or try again later.");
+        if (!links.TryGetValue(identifier, out var link) || !link.Indexed
+            || RootOf(identifier, links) is not { } ancestor || ancestor == fork)
+            return null;
+
+        var (cutoffs, status) = ForkCutoffs(home, fork, links);
+        if (cutoffs.TryGetValue(ancestor, out long cutoff))
+            return cutoff;
+        if (status is "partial" or "unavailable")
+            throw new InvalidDataException("The fork ancestry could not be fully verified. Refresh the panel or try again later.");
+        return null;
     }
 
     private static string? LastReadAt(SqliteConnection connection, string threadId)
@@ -345,33 +367,35 @@ internal static class PanelThreads
         return command.ExecuteScalar() is long timestamp ? HookStore.FormatTimestamp(timestamp) : null;
     }
 
-    private static List<ListedNote>? ReadNoteTimes(HookStore store, bool includeTopics = false)
+    private static List<ListedNote>? ReadNoteTimes(HookStore store)
     {
         using var connection = store.OpenRead();
         if (connection is null)
             return null;
         using var command = connection.CreateCommand();
         command.CommandText = ActiveNoteTimesQuery;
-        command.Parameters.AddWithValue("$include_topics", includeTopics);
         using var reader = command.ExecuteReader();
-        List<ListedNote> notes = [];
+        Dictionary<string, ListedNote> notes = new(StringComparer.Ordinal);
         while (reader.Read())
         {
             string id = reader.GetString(0);
             if (id.Length != 36 || !Guid.TryParseExact(id, "D", out _))
                 continue;
+            ListedNote note;
             if (reader.IsDBNull(1))
             {
                 string saved = reader.GetString(2);
-                notes.Add(new ListedNote(id, saved, ThreadMemory.TimestampUs(saved)));
+                note = new ListedNote(id, saved, ThreadMemory.TimestampUs(saved));
             }
             else
             {
                 long saved = reader.GetInt64(1);
-                notes.Add(new ListedNote(id, NoteTimestamp(saved), saved, Topic: reader.GetInt64(3) == 1));
+                note = new ListedNote(id, NoteTimestamp(saved), saved);
             }
+            if (!notes.TryGetValue(id, out var current) || note.SortAt > current.SortAt)
+                notes[id] = note;
         }
-        return notes;
+        return [.. notes.Values];
     }
 
     private static Dictionary<string, SpawnLink>? ReadSpawnLinks(string home)
@@ -430,6 +454,13 @@ internal static class PanelThreads
         return string.IsNullOrEmpty(saved?.Summary) ? null : saved;
     }
 
+    private static long? HistoricalNoteTime(SqliteConnection connection, string id, long cutoff)
+    {
+        long? main = HistoricalChild(connection, id, cutoff)?.UpdatedUs;
+        long? topic = PanelNotes.LatestTopicTime(connection, id, cutoff);
+        return main is long mainAt && topic is long topicAt ? Math.Max(mainAt, topicAt) : main ?? topic;
+    }
+
     private static List<string> HistoricalNoteIds(SqliteConnection connection, long latestCutoff)
     {
         using var command = connection.CreateCommand();
@@ -437,6 +468,7 @@ internal static class PanelThreads
             SELECT thread_id FROM memory_revisions WHERE effective_us <= $cutoff AND summary <> ''
             UNION SELECT thread_id FROM handoffs WHERE saved_at IS NOT NULL AND summary <> ''
             UNION SELECT thread_id FROM handoff_history WHERE summary <> ''
+            UNION SELECT thread_id FROM topic_revisions WHERE effective_us <= $cutoff AND archived = 0
             """;
         command.Parameters.AddWithValue("$cutoff", latestCutoff);
         using var reader = command.ExecuteReader();
@@ -615,6 +647,11 @@ internal static class PanelThreads
 
     internal static bool IsVerifiedMain(string home, string id) =>
         MainThreadArchives(home, [id], ThreadMetadata(home, [id], IdentityColumns, withSpawnEdge: true)).ContainsKey(id);
+
+    internal static bool? IsVerifiedChild(string home, string id) =>
+        ReadSpawnLinks(home) is { } links
+            ? links.TryGetValue(id, out var link) && link.Indexed && RootOf(id, links) is { } root && IsVerifiedMain(home, root)
+            : null;
 
     private static bool IsMainHeader(JsonElement header)
     {
