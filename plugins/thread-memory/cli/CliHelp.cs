@@ -67,9 +67,10 @@ internal static class CliHelp
                 Write only the saved UTF-8 Markdown to stdout, without adding a newline.
                 With --note main, a known thread with no main note returns empty stdout and exit code 0.
                 Find topic IDs and descriptions with memory topics. An unknown topic ID fails with note_not_found.
-                Capture a successful topic read in PowerShell as $topicLines. To view only the body,
+                Capture a successful topic read as $topicLines. To view only the body,
                 use $topicLines | Select-Object -Skip 3. Keep the three-line header when writing.
-                """, "Thread-Memory memory read --note main\n         Thread-Memory memory read --note output-layout"),
+                """, "Thread-Memory memory read --note main\n         Thread-Memory memory read --note output-layout" +
+                    "\n         Thread-Memory memory read --note ID | Select-String '^##[ \\t]+'  # List level-two headings (PowerShell)"),
             "write" => ($"""
                 Create or replace the whole note with UTF-8 Markdown from stdin. Blank input fails.
                 Use --note main for the main note. To update a topic, read it first and reuse its --note ID.
