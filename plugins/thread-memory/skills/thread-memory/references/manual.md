@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 
 Complete the [PowerShell setup](#powershell-setup) before running the examples.
 
-After a context reset, run both `memory topics` and `memory read --note main` using the [Skill recovery workflow](../SKILL.md#resume-after-a-context-reset). Compare the directory's `{id, description}` entries with the current request and open relevant topics before making decisions, even when the main note never mentions them. If you are returning to a known subject without a reset, start with the directory and read each relevant topic with `memory read --note ID` before continuing.
+Follow the Skill to [resume after a reset](../SKILL.md#resume-after-a-context-reset) or [return to a saved topic](../SKILL.md#resume-a-saved-topic).
 
 Use `--note main` for the thread-wide checkpoint and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
@@ -45,11 +45,11 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 & $cli memory read @target --note $newId
 ```
 
-The write receipt reports whether a topic was created or updated. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
+A successful write reports saved UTF-8 bytes and gives size guidance above 20 KiB. Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
 
 Use `memory delete ID` for an authorized deletion. It archives the topic and removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
-To combine two notes or change an ID, read the source material, write and verify the complete destination, update any handwritten references, and then delete the source.
+Use distinct source and destination IDs. Read the complete source. For a rename, choose an unused destination ID. For a merge, read the destination and preserve the relevant content of both notes. Write and verify the complete destination, update any handwritten references, then archive the source with `memory delete ID`.
 
 ### Inspect a topic body
 
@@ -266,7 +266,7 @@ Check `.invalid_id_count`, `.unknown_ids`, and per-item `.export_error` in the r
 
 ## Compaction and usage
 
-`inspect` lists recent checkpoints. Use `windows --limit 8` for a paged list with `window`, `first_at`, `last_at`, and `compacted_at`. Pass a numbered window to `recover` or `instructions`. Window `0` can refer to an inherited initial checkpoint. The open window follows the latest checkpoint and has `compacted_at: null`. Time ranges on `windows` match overlapping windows.
+`inspect` lists recent Codex compaction snapshots. Use `windows --limit 8` for a paged list with `window`, `first_at`, `last_at`, and `compacted_at`. Pass a numbered window to `recover` or `instructions`. Window `0` can refer to an inherited initial snapshot. The open window follows the latest snapshot and has `compacted_at: null`. Time ranges on `windows` match overlapping windows.
 
 ### Recover a missing detail
 
@@ -277,7 +277,7 @@ Use `search` or `transcript` if you know the phrase or message. Use `recover` fo
     jq '{
         status, candidate_count, history_ignored_through_rollback, history_ignored_through_gap,
         missing_base_rollouts, damaged_record_count: .damaged_records.count,
-        messages: [.messages[] | {rollout, line, role, text}]
+        messages: [.messages[] | {rollout, line, role, text, truncated}]
     } | with_entries(select(.value != null))'
 ```
 
