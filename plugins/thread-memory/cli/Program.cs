@@ -267,7 +267,8 @@ internal static partial class Program
         if (inheritance is not null)
             receipt.Append(" Note inheritance was unavailable: ").Append(MediaText.OmitDataUrls(inheritance).ReplaceLineEndings(" "));
         receipt.Append('\n');
-        return WriteStdout(output => output.Write(Utf8.GetBytes(receipt.ToString())));
+        int status = WriteStdout(output => output.Write(Utf8.GetBytes(receipt.ToString())));
+        return status == 0 && truncated ? 3 : status;
     }
 
     private static JsonElement ReadNoteHeader(string path)

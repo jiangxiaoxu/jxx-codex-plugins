@@ -427,12 +427,14 @@ static async Task VerifyTopicNotes(string home, string panel, string cli)
     const string largeDescription = "Paths, \"输出目录\"";
     const string largePrefix = "# Large topic\n\n  <tag>&正文</tag>";
     string largeBody = largePrefix + "\n\n" + new string('界', 12_000);
-    await SaveTopic(cli, home, thread, secondId, largeDescription, largeBody);
+    string largeHeader = $"---\ndescription: {JsonSerializer.Serialize(largeDescription)}\n---\n";
+    var write = await InvokeCli(cli, home, thread, largeHeader + largeBody, "memory", "write", "--note", secondId);
+    Check(write.ExitCode == 3 && write.Stdout.Length > 0 && write.Stderr.Length == 0,
+        $"Expected a saved truncated topic, got CLI exit {write.ExitCode}: {write.Stderr}");
     string saved = await RunCli(cli, home, thread, null, "memory", "read", "--note", secondId);
     var largeTopic = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId });
     var largeEntry = (await mcp.Tool("handoff_topics", new { thread_id = thread }))
         .GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetString() == secondId);
-    string largeHeader = $"---\ndescription: {JsonSerializer.Serialize(largeDescription)}\n---\n";
     Check(largeEntry.GetProperty("description").GetString() == largeDescription
         && largeTopic.GetProperty("description").GetString() == largeDescription
         && saved.StartsWith(largeHeader + largePrefix, StringComparison.Ordinal)
@@ -1163,7 +1165,7 @@ static long MemoryScalar(string home, string sql, string id)
 static async Task<string> RunCli(string cli, string home, string? id, string? input, params string[] arguments)
 {
     var (exitCode, stdout, stderr) = await InvokeCli(cli, home, id, input, arguments);
-    Check(exitCode == 0 && stderr.Length == 0, $"CLI fixture command failed: {stderr}");
+    Check(exitCode == 0 && stderr.Length == 0, $"CLI fixture command failed with exit {exitCode}: {stderr}");
     return stdout;
 }
 

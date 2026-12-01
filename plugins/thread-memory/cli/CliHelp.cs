@@ -75,7 +75,8 @@ internal static class CliHelp
                 Create or replace the whole note with UTF-8 Markdown from stdin. Blank input fails.
                 Use --note main for the main note. To update a topic, read it first and reuse its --note ID.
                 Keep the topic header and send the full updated Markdown.
-                Notes are limited to {noteLimit} UTF-8 bytes. Larger notes are saved with truncation.
+                The note limit is {noteLimit} UTF-8 bytes. Exit 0 means the note was saved in full.
+                Exit 3 means a truncated note was saved. Condense the original Markdown and retry this note.
                 A topic starts with three lines:
 
                   ---
@@ -87,7 +88,7 @@ internal static class CliHelp
                 Topic IDs are 1 to 64 lowercase ASCII letters, digits, or hyphens. Start and end with a letter or digit.
                 The ID main selects the main note. The one-line receipt shows the note ID and stored UTF-8 bytes.
                 Topic receipts distinguish creation from update.
-                Writes over {Program.NoteNoticeThresholdKiB} KiB also include size guidance.
+                Writes over {Program.NoteNoticeThresholdKiB} KiB also include size guidance. This notice alone leaves the exit code at 0.
                 The file examples use PowerShell 7.4 or later to send the existing UTF-8 bytes.
                 """, "Get-Content -AsByteStream -Raw .\\main.md | Thread-Memory memory write --note main" +
                     "\n         Get-Content -AsByteStream -Raw .\\topic.md | Thread-Memory memory write --note output-layout"),
@@ -99,7 +100,7 @@ internal static class CliHelp
             _ => ("""
                 topics    List the selected thread's other notes (topic notes) with IDs and descriptions.
                 read      Read the note selected by --note ID.
-                write     Create or replace the note selected by --note ID.
+                write     Create or replace the note selected by --note ID. Exit 3 means it was saved with truncation.
                 delete    Archive a topic by ID and remove it from current notes.
 
                 Read and write require --note ID. Use main for the main note, or choose a topic by

@@ -47,7 +47,7 @@ To inspect only a topic's body, [skip its first three lines in the preview](refe
 
 Notes stay with the thread across context resets. On first memory access, an ordinary main-thread fork copies the source notes still available from its creation time. Subagents start with their own empty set of notes, including when they inherit chat history.
 
-Check the exit status and receipt for each changed note before treating the checkpoint as saved. A truncation receipt means the shortened note was stored. Condense the complete original Markdown and retry that note. Keep receipts separate from the Markdown.
+Handle each `memory write` exit before continuing. Exit `0` means the note was saved in full. Exit `3` means a truncated note was saved. Condense the complete original Markdown and retry that note. Keep receipts separate from the Markdown.
 
 ## Look up rollout history
 
