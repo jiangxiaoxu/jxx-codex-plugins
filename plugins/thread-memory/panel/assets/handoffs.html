@@ -61,7 +61,7 @@
     .status:empty { display: none; }
     .panel-status:not(:empty) { margin-bottom: 10px; }
     .status.error { color: var(--danger); }
-    main > header, .panel-status, .directory-tools, .owner-notes, #note-feedback, footer { flex-shrink: 0; }
+    main > header, .panel-status, .directory-tools, .owner-notes, #note-metadata, #note-feedback, footer { flex-shrink: 0; }
     .workspace {
       display: grid;
       flex: 1 1 auto;
@@ -176,6 +176,16 @@
       color: var(--ink);
       box-shadow: var(--shadow-lg, 0 8px 22px rgb(0 0 0 / 24%));
     }
+    #note-metadata {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 16px;
+      margin: 0;
+      padding: 7px var(--reader-gutter);
+      border-bottom: 1px solid var(--line);
+    }
+    #note-metadata > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; min-width: 0; }
+    #note-metadata dd { margin: 0; color: var(--ink); }
     .detail { flex: 1; min-height: 0; padding: 16px var(--reader-gutter); max-height: clamp(240px, 65vh, 900px); overflow: auto; }
     #note-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 10px var(--reader-gutter) 0; }
     #detail-status { flex: 1 1 12em; }
@@ -294,7 +304,7 @@
 <body>
   <main data-view="directory">
     <header>
-      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.88</span></h1>
+      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.89</span></h1>
       <div class="actions">
         <button id="retry-connection" type="button" hidden>Retry connection</button>
         <button id="refresh" type="button" title="Refresh the directory and selected note" disabled>Refresh</button>
@@ -381,6 +391,11 @@
           </div>
           <p id="topic-status" class="status" role="status"></p>
         </nav>
+        <dl id="note-metadata" class="meta" hidden>
+          <div><dt>Last written</dt><dd id="note-written-at"></dd></div>
+          <div><dt>Last read</dt><dd id="note-read-at"></dd></div>
+          <div><dt>Size</dt><dd id="note-size"></dd></div>
+        </dl>
         <div id="note-feedback" hidden>
           <p id="detail-status" class="status" role="status"></p>
           <button id="retry-note" type="button" hidden>Retry</button>
@@ -787,6 +802,7 @@
       main.dataset.view = "directory";
       byId("reader-empty").hidden = false;
       byId("owner-notes").hidden = true;
+      updateNoteMetadata("");
       setNoteStatus("");
       byId("reader-body").hidden = true;
       byId("note-directory").hidden = true;
@@ -799,6 +815,38 @@
       byId("detail-status").classList.toggle("error", error);
       byId("retry-note").hidden = !error;
       byId("note-feedback").hidden = !message;
+    }
+
+    function setNoteTime(id, value) {
+      const target = byId(id);
+      const display = formatDate(value);
+      if (!display) {
+        target.textContent = "—";
+        target.removeAttribute("title");
+        return;
+      }
+      const time = document.createElement("time");
+      time.dateTime = value;
+      time.textContent = display;
+      target.replaceChildren(time);
+      target.title = value;
+    }
+
+    function updateNoteMetadata(markdown, result) {
+      byId("note-metadata").hidden = !markdown;
+      setNoteTime("note-written-at", result?.updated_at);
+      setNoteTime("note-read-at", result?.last_read_at);
+      const size = byId("note-size");
+      if (!markdown) {
+        size.textContent = "";
+        size.removeAttribute("title");
+        return;
+      }
+      const bytes = new TextEncoder().encode(markdown).byteLength;
+      const exact = bytes.toLocaleString();
+      size.textContent = bytes < 1024 ? exact + " B"
+        : (bytes / 1024).toLocaleString(undefined, {maximumFractionDigits: 1}) + " KiB";
+      size.title = exact + " UTF-8 bytes";
     }
 
     function renderNote(body, html) {
@@ -837,6 +885,7 @@
         loadedNote = markdown;
       }
       byId("copy-summary").hidden = !markdown;
+      updateNoteMetadata(markdown, result);
       setNoteStatus(!markdown ? "This thread has no saved main note."
         : result.note_id && !noteBody.trim() ? "This topic has no Markdown body yet." : "");
     }
@@ -852,6 +901,7 @@
         byId("note").textContent = "";
         byId("note-description").hidden = true;
         byId("copy-summary").hidden = true;
+        updateNoteMetadata("");
         loadedNote = "";
         hideNoteSource();
       }
