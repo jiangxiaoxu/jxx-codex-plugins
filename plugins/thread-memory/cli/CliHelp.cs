@@ -56,7 +56,6 @@ internal static class CliHelp
             _ => action,
         };
         string noteLimit = Program.MaxNoteBytes.ToString("N0", CultureInfo.InvariantCulture);
-        string topicLimit = ThreadMemoryHook.TopicNotes.MaxNoteBytes.ToString("N0", CultureInfo.InvariantCulture);
         var (details, example) = action switch
         {
             "topics" => ("""
@@ -75,15 +74,15 @@ internal static class CliHelp
                 Create or replace the whole note with UTF-8 Markdown from stdin. Blank input fails.
                 Use --note main for the main note. To update a topic, read it first and reuse its --note ID.
                 Keep the topic header and send the full updated Markdown.
-                Main notes over {noteLimit} UTF-8 bytes are truncated.
-                Topic notes over {topicLimit} UTF-8 bytes are rejected. A topic starts with three lines:
+                Notes are limited to {noteLimit} UTF-8 bytes. Larger notes are saved with truncation.
+                A topic starts with three lines:
 
                   ---
                   description: "Output filenames and directories"
                   ---
 
                 A description must be nonblank and single-line, even after decoding JSON escapes in quotes.
-                The header counts toward the whole topic's limit.
+                The header counts toward the limit. A description too large for the header is shortened.
                 Topic IDs are 1 to 64 lowercase ASCII letters, digits, or hyphens. Start and end with a letter or digit.
                 The ID main selects the main note. The one-line receipt shows the note ID and stored UTF-8 bytes.
                 Topic receipts distinguish creation from update.

@@ -361,7 +361,8 @@ static async Task VerifyTopicNotes(string home, string panel, string cli)
     string? raw = read.GetProperty("markdown").GetString();
     string html = read.GetProperty("summary_html").GetString()!;
     Check(read.GetProperty("body").GetString() == firstBody
-        && read.GetProperty("note_id").GetString() == firstId && read.GetProperty("last_read_at").ValueKind == JsonValueKind.Null
+        && read.GetProperty("note_id").GetString() == firstId && read.GetProperty("description").GetString() == firstDescription
+        && read.GetProperty("last_read_at").ValueKind == JsonValueKind.Null
         && raw is not null && raw.StartsWith("---\ndescription: ", StringComparison.Ordinal)
         && html.Contains("<h3>Paths</h3>", StringComparison.Ordinal) && !html.Contains("description:", StringComparison.Ordinal)
         && raw == await RunCli(cli, home, thread, null, "memory", "read", "--note", firstId),
@@ -393,6 +394,23 @@ static async Task VerifyTopicNotes(string home, string panel, string cli)
     Check(descriptionOnly.GetProperty("note_available").GetBoolean() && descriptionOnly.GetProperty("body").GetString() == ""
         && descriptionOnly.GetProperty("summary_html").ValueKind == JsonValueKind.Null,
         "A topic with a valid description can be saved without a body.");
+
+    const string largeDescription = "Paths, \"输出目录\"";
+    const string largePrefix = "# Large topic\n\n  <tag>&正文</tag>";
+    string largeBody = largePrefix + "\n\n" + new string('界', 12_000);
+    await SaveTopic(cli, home, thread, secondId, largeDescription, largeBody);
+    string saved = await RunCli(cli, home, thread, null, "memory", "read", "--note", secondId);
+    var largeTopic = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId });
+    var largeEntry = (await mcp.Tool("handoff_topics", new { thread_id = thread }))
+        .GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetString() == secondId);
+    string largeHeader = $"---\ndescription: {JsonSerializer.Serialize(largeDescription)}\n---\n";
+    Check(largeEntry.GetProperty("description").GetString() == largeDescription
+        && largeTopic.GetProperty("description").GetString() == largeDescription
+        && saved.StartsWith(largeHeader + largePrefix, StringComparison.Ordinal)
+        && saved.Contains("[Summary truncated]", StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(saved) <= 32 * 1024
+        && largeTopic.GetProperty("markdown").GetString() == saved
+        && largeTopic.GetProperty("body").GetString() == saved[largeHeader.Length..],
+        "A truncated topic must stay discoverable and preserve its description, saved Markdown, and body in the panel.");
     await RunCli(cli, home, other, null, "memory", "delete", firstId);
     var otherSelected = await mcp.Tool("handoff_list", new { selected_thread_id = other });
     Check(otherSelected.GetProperty("selected_available").GetBoolean()

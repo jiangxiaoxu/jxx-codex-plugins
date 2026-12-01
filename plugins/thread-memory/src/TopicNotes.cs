@@ -194,7 +194,7 @@ internal static class TopicNotes
         static bool IsAlphanumeric(char character) => character is >= 'a' and <= 'z' or >= '0' and <= '9';
     }
 
-    private static (string Description, int BodyStart) ParseMarkdown(string markdown)
+    internal static (string Description, int BodyStart) ParseMarkdown(string markdown)
     {
         const string key = "description:";
         int position = 0;
@@ -244,6 +244,6 @@ internal static class TopicNotes
         return description.Trim();
     }
 
-    private static TopicException InvalidDescription() => new("invalid_description",
+    internal static TopicException InvalidDescription() => new("invalid_description",
         "Start the topic note with a three-line front matter block containing only a nonblank, single-line description.");
 }
