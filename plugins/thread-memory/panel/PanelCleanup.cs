@@ -122,7 +122,7 @@ internal static class PanelCleanup
     {
         if (candidates.Count == 0)
             return;
-        string path = SessionFiles.ActiveStateDatabase(home)
+        string path = SessionFiles.ActiveStateDatabase(home, out _)
             ?? throw new InvalidDataException("The Codex thread store is not local.");
         using var database = PanelFiles.OpenDatabase(path, SqliteOpenMode.ReadOnly);
         using var transaction = database.BeginTransaction(deferred: true);

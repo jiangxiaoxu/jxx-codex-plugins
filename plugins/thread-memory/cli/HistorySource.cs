@@ -869,7 +869,7 @@ internal sealed class HistorySource
             if (selectedLines is not null && !selected || transcriptOnly && !TranscriptCandidate(row))
                 continue;
             if (selected && !borrow && borrowed is not null)
-                row = row with { Value = decoded.Clone(), Digest = fingerprint ? Fingerprint(raw.Span, row.Cwd) : "" };
+                row = row with { Value = decoded.Clone(), Digest = fingerprint ? Fingerprint(raw.Span, state.Cwd) : "" };
             yield return (row, state);
         }
         if ((last is null || line < last) && segment.EndOrdinal is long ordinal
@@ -995,12 +995,15 @@ internal sealed class HistorySource
         bool startsOwnHistory = !state.OwnsLegacyHistory && eventType == "thread_settings_applied" && owner is not null
             && payload.Text("thread_id") == owner && IsLegacyCopiedFork(segment);
         bool ownsLegacyHistory = state.OwnsLegacyHistory || startsOwnHistory;
-        (bool copied, bool unknown) = CopiedOrigin(segment, line, value, type, ownsLegacyHistory);
+        (bool inCopiedPrefix, bool unknown) = CopiedOrigin(segment, line, value, type, ownsLegacyHistory);
+        // Fresh subagents can receive individual retained parent items without a copied rollout prefix.
+        bool retainedCopy = !inCopiedPrefix && type == "response_item"
+            && value.Get("metadata").Get("inherited_user_message").ValueKind == JsonValueKind.True;
         string? cwd = state.Cwd;
         string? activeTurn = state.ActiveTurn;
-        if (copied != state.InPrefix)
+        if (inCopiedPrefix != state.InPrefix)
         {
-            cwd = copied ? null : segment.Header.Text("cwd");
+            cwd = inCopiedPrefix ? null : segment.Header.Text("cwd");
             activeTurn = null;
         }
         if (gap)
@@ -1020,16 +1023,19 @@ internal sealed class HistorySource
         {
             turn = payload.Get("internal_chat_message_metadata_passthrough").Text("turn_id");
             if (string.IsNullOrEmpty(turn))
-                turn = activeTurn;
+                turn = retainedCopy ? value.Get("metadata").Get("retained_source").Get("id").Text("turn_id") : activeTurn;
         }
         if (eventType is not null && TurnEnd.Contains(eventType) && turn == activeTurn)
             activeTurn = null;
 
+        bool copied = inCopiedPrefix || retainedCopy;
+        // Existing refs use the rollout's annotated cwd. A retained item's relative paths need its source cwd.
+        string? recordCwd = retainedCopy ? null : cwd;
         string origin = copied || owner != ThreadId ? "inherited" : unknown ? "unknown" : "current";
         int window = type == "compacted" ? CheckpointWindow(previousWindow, payload) : FollowingWindow(previousWindow);
         return (new HistoryRow(segment, line, offset, value, fingerprint ? Fingerprint(raw.Span, cwd) : "", window,
-            turn, cwd, origin, owner, next, gap, copied, unknown),
-            new HistoryAnnotation(cwd, activeTurn, copied, ownsLegacyHistory));
+            turn, recordCwd, origin, owner, next, gap, copied, unknown && !copied),
+            new HistoryAnnotation(cwd, activeTurn, inCopiedPrefix, ownsLegacyHistory));
     }
 
     private static (bool Copied, bool Unknown) CopiedOrigin(HistorySegment segment, long line, JsonElement value, string type,

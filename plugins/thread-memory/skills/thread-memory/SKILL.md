@@ -25,7 +25,7 @@ exit $mainExit
 
 Use the current request to identify relevant topics by ID and description. Read the ones you need with `memory read --note ID`, even if the main note omits them. When you need only part of a long note, [list its headings and read the relevant section](references/manual.md#read-part-of-a-thread-note). Split larger batches as needed to keep the output readable.
 
-A successful main read with empty output means the note has yet to be saved. Diagnose a failed read before writing a replacement. If the current conversation and relevant notes leave a decision uncertain, verify the missing facts through [rollout history](#look-up-rollout-history). If the active request is still unclear, ask before acting on it.
+A successful main read with empty output means the note has yet to be saved. Diagnose a failed read before writing a replacement. Notes survive rollback, so check that saved requests and decisions still apply to the current conversation. If a decision remains uncertain, verify the missing facts through [rollout history](#look-up-rollout-history). If the active request is still unclear, ask before acting on it.
 
 ## Save a checkpoint before a context reset
 
@@ -47,7 +47,7 @@ To inspect only a topic's body, [skip its first three lines in the preview](refe
 
 Notes stay with the thread across context resets. On first memory access, an ordinary main-thread fork copies the source notes still available from its creation time. Subagents start with their own empty set of notes, including when they inherit chat history.
 
-Keep receipts separate from the Markdown. Writes report the note ID and stored UTF-8 bytes, with size guidance above 20 KiB. If a write reports truncation, shorten the original Markdown and retry.
+Check the exit status and receipt for each changed note before treating the checkpoint as saved. A truncation receipt means the shortened note was stored. Condense the complete original Markdown and retry that note. Keep receipts separate from the Markdown.
 
 ## Look up rollout history
 

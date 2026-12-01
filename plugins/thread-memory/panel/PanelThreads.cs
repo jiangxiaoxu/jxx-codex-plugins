@@ -85,7 +85,7 @@ internal static class PanelThreads
         string? exact = query.Length == 36 && Guid.TryParseExact(query, "D", out var uuid) ? uuid.ToString("D") : null;
 
         var notes = ReadNoteTimes(new HookStore(home));
-        var links = ReadSpawnLinks(home);
+        var links = ReadSpawnLinks(home, out string? indexWarning);
         Dictionary<string, (ListedNote Latest, int ChildCount)> groups = new(StringComparer.Ordinal);
         foreach (var note in notes ?? [])
         {
@@ -153,6 +153,8 @@ internal static class PanelThreads
         response["selected_archived"] = selectedArchived;
         response["selected_available"] = selectedAvailable;
         response["spawn_index_available"] = links is not null;
+        if (indexWarning is not null)
+            response["index_warning"] = indexWarning;
         response["note_store_available"] = notes is not null;
         return response;
     }
@@ -164,12 +166,14 @@ internal static class PanelThreads
         var include = SessionFiles.Property(args, "include_inherited");
         if (include.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
             throw new ArgumentException("Include inherited must be a boolean.");
-        var links = ReadSpawnLinks(home);
+        var links = ReadSpawnLinks(home, out string? indexWarning);
         if (links is null)
         {
             var unavailable = Page(Array.Empty<ListedNote>(), pageNumber, limit, _ => []);
             unavailable["can_include_inherited"] = false;
             unavailable["spawn_index_available"] = false;
+            if (indexWarning is not null)
+                unavailable["index_warning"] = indexWarning;
             unavailable["inheritance_status"] = "unavailable";
             return unavailable;
         }
@@ -341,8 +345,8 @@ internal static class PanelThreads
 
     internal static long? HistoricalCutoff(string home, string identifier, string fork)
     {
-        var links = ReadSpawnLinks(home)
-            ?? throw new InvalidDataException("The Codex subagent index is unavailable. Refresh the panel or try again later.");
+        var links = ReadSpawnLinks(home, out string? indexWarning)
+            ?? throw new InvalidDataException(indexWarning ?? "The Codex subagent index is unavailable. Refresh the panel or try again later.");
         if (!links.TryGetValue(identifier, out var link) || !link.Indexed
             || RootOf(identifier, links) is not { } ancestor || ancestor == fork)
             return null;
@@ -398,12 +402,12 @@ internal static class PanelThreads
         return [.. notes.Values];
     }
 
-    private static Dictionary<string, SpawnLink>? ReadSpawnLinks(string home)
+    private static Dictionary<string, SpawnLink>? ReadSpawnLinks(string home, out string? indexWarning)
     {
         Dictionary<string, SpawnLink> links = new(StringComparer.Ordinal);
         try
         {
-            if (SessionFiles.ActiveStateDatabase(home) is not { } database || !File.Exists(database))
+            if (SessionFiles.ActiveStateDatabase(home, out indexWarning) is not { } database || !File.Exists(database))
                 return null;
             using var connection = PanelFiles.OpenDatabase(database, SqliteOpenMode.ReadOnly);
             using var command = connection.CreateCommand();
@@ -427,6 +431,7 @@ internal static class PanelThreads
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException or TomlException or SqliteException or InvalidDataException or InvalidOperationException)
         {
+            indexWarning = null;
             return null;
         }
         return links;
@@ -534,7 +539,7 @@ internal static class PanelThreads
             return metadata;
         try
         {
-            if (SessionFiles.ActiveStateDatabase(home) is not { } database || !File.Exists(database))
+            if (SessionFiles.ActiveStateDatabase(home, out _) is not { } database || !File.Exists(database))
                 return metadata;
             using var connection = PanelFiles.OpenDatabase(database, SqliteOpenMode.ReadOnly);
             using var command = connection.CreateCommand();
@@ -649,7 +654,7 @@ internal static class PanelThreads
         MainThreadArchives(home, [id], ThreadMetadata(home, [id], IdentityColumns, withSpawnEdge: true)).ContainsKey(id);
 
     internal static bool? IsVerifiedChild(string home, string id) =>
-        ReadSpawnLinks(home) is { } links
+        ReadSpawnLinks(home, out _) is { } links
             ? links.TryGetValue(id, out var link) && link.Indexed && RootOf(id, links) is { } root && IsVerifiedMain(home, root)
             : null;
 

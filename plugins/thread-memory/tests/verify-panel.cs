@@ -25,6 +25,7 @@ try
     SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     await VerifyPanel(Path.Combine(temporary.Path, "listing"), panel, cli, plugin);
     await VerifySelectionAndIndexAvailability(Path.Combine(temporary.Path, "selection"), panel, cli);
+    await VerifyRelativeSqliteHome(Path.Combine(temporary.Path, "sqlite-home"), panel);
     await VerifyTopicNotes(Path.Combine(temporary.Path, "topics"), panel, cli);
     await VerifyUnarchivedForkAfterTopicArchive(Path.Combine(temporary.Path, "unarchived-fork"), panel, cli);
     await VerifyChildDirectory(Path.Combine(temporary.Path, "children"), panel, cli);
@@ -289,6 +290,34 @@ static async Task VerifySelectionAndIndexAvailability(string home, string panel,
     var uncertain = await mcp.Tool("handoff_list", new { selected_thread_id = NewId() });
     Check(uncertain.GetProperty("selected_available").ValueKind == JsonValueKind.Null,
         "An unavailable spawn index cannot confirm that a missing group was removed.");
+    await mcp.Finish();
+}
+
+static async Task VerifyRelativeSqliteHome(string home, string panel)
+{
+    string panelCwd = Directory.CreateDirectory(Path.Combine(home, "plugin")).FullName;
+    string indexHome = Directory.CreateDirectory(Path.Combine(home, "index")).FullName;
+    string database = CreateThreadIndex(indexHome);
+    string thread = NewId();
+    AddThread(database, thread, "Configured index", null, archived: true, updatedMs: 1);
+    CreateThreadIndex(Directory.CreateDirectory(Path.Combine(panelCwd, "index")).FullName);
+    var selection = new { selected_thread_id = thread };
+
+    await using var mcp = new McpClient(panel, home, sqliteHome: "index", workingDirectory: panelCwd);
+    var unavailable = await mcp.Tool("handoff_list", selection);
+    var children = await mcp.Tool("handoff_children", new { thread_id = thread });
+    foreach (var page in new[] { unavailable, children })
+        Check(!page.GetProperty("spawn_index_available").GetBoolean()
+            && page.GetProperty("index_warning").GetString() is { } warning
+            && warning.Contains("absolute path", StringComparison.Ordinal)
+            && warning.Contains("sqlite_home in $CODEX_HOME/config.toml", StringComparison.Ordinal),
+            "A relative CODEX_SQLITE_HOME must explain how to select the index even when a database exists under the panel cwd.");
+
+    File.WriteAllText(Path.Combine(home, "config.toml"), "sqlite_home = 'index'");
+    var configured = await mcp.Tool("handoff_list", selection);
+    Check(configured.GetProperty("spawn_index_available").GetBoolean()
+        && configured.GetProperty("selected_archived").GetBoolean() && !configured.TryGetProperty("index_warning", out _),
+        "The top-level sqlite_home must resolve relative to the user config and override the relative environment value.");
     await mcp.Finish();
 }
 
@@ -1182,7 +1211,8 @@ sealed class TemporaryDirectory : IDisposable
 
 static class ChildProcess
 {
-    public static Process Start(string executable, string home, string[] arguments, string? thread = null)
+    public static Process Start(string executable, string home, string[] arguments, string? thread = null,
+        string? sqliteHome = null, string? workingDirectory = null)
     {
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
         ProcessStartInfo info = new(executable)
@@ -1193,8 +1223,10 @@ static class ChildProcess
         };
         foreach (string argument in arguments)
             info.ArgumentList.Add(argument);
+        if (workingDirectory is not null)
+            info.WorkingDirectory = workingDirectory;
         info.Environment["CODEX_HOME"] = home;
-        info.Environment["CODEX_SQLITE_HOME"] = home;
+        info.Environment["CODEX_SQLITE_HOME"] = sqliteHome ?? home;
         info.Environment.Remove("CODEX_THREAD_ID");
         if (thread is not null)
             info.Environment["CODEX_THREAD_ID"] = thread;
@@ -1209,9 +1241,9 @@ sealed class McpClient : IAsyncDisposable
     private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
     private int next;
 
-    public McpClient(string panel, string home)
+    public McpClient(string panel, string home, string? sqliteHome = null, string? workingDirectory = null)
     {
-        process = ChildProcess.Start(panel, home, []);
+        process = ChildProcess.Start(panel, home, [], sqliteHome: sqliteHome, workingDirectory: workingDirectory);
         errors = process.StandardError.ReadToEndAsync();
     }
 

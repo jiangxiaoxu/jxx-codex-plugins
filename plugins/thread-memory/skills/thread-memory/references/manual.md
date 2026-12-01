@@ -60,8 +60,6 @@ $topicId = '<id-from-directory>'
 if ($topicId -eq 'main') { throw 'Choose a topic ID from memory topics.' }
 $noteArgs = @('--note', $topicId)
 $topicLines = @(& $cli memory read @target @noteArgs)
-$readExit = $LASTEXITCODE
-if ($readExit -ne 0) { throw "memory read failed ($readExit)" }
 $bodyLines = @($topicLines | Select-Object -Skip 3)
 $bodyLines
 ```
@@ -82,24 +80,25 @@ Get-Content -AsByteStream -Raw -LiteralPath $topicPath | & $cli memory write @ta
 
 ## Read part of a thread note
 
-Use the [PowerShell setup](#powershell-setup), then capture a note into `$noteLines` to inspect a section or count bytes. The example lists plain `##` sections and counts UTF-8 bytes in the LF-joined text. Set `$level` to `1` for `#` sections. The pattern also splits at heading-like lines in code fences, so use line filters for those notes.
+Use the [PowerShell setup](#powershell-setup), then capture a note into `$noteLines`. List plain `##` headings with their line numbers to locate a passage.
 
 ```powershell
 $noteArgs = @('--note', '<id-from-directory>') # Use @('--note', 'main') for the main note.
 $noteLines = @(& $cli memory read @target @noteArgs)
-$readExit = $LASTEXITCODE
-if ($readExit -eq 0) {
-    $level = 2
-    $note = $noteLines -join "`n"
-    $sections = [regex]::Matches($note, "(?ms)^#{$level}[ \t]+(?<title>[^\r\n]+?)(?:[ \t]+#+)?[ \t]*$.*?(?=^#{1,$level}(?:[ \t]|$)|\z)")
-    foreach ($section in $sections) {
-        [pscustomobject]@{
-            Title = $section.Groups['title'].Value
-            Bytes = [Text.Encoding]::UTF8.GetByteCount($section.Value)
-        }
+$noteLines | Select-String '^##[ \t]+' | Select-Object LineNumber, Line
+```
+
+To extract whole sections or count their UTF-8 bytes, use the captured lines in the same shell. Set `$level` to `1` for `#` sections. Heading-like lines inside code fences also match these patterns. Use known line ranges for those notes.
+
+```powershell
+$level = 2
+$note = $noteLines -join "`n"
+$sections = [regex]::Matches($note, "(?ms)^#{$level}[ \t]+(?<title>[^\r\n]+?)(?:[ \t]+#+)?[ \t]*$.*?(?=^#{1,$level}(?:[ \t]|$)|\z)")
+foreach ($section in $sections) {
+    [pscustomobject]@{
+        Title = $section.Groups['title'].Value
+        Bytes = [Text.Encoding]::UTF8.GetByteCount($section.Value)
     }
-} else {
-    Write-Error "memory read failed ($readExit)" -ErrorAction Continue
 }
 ```
 
@@ -133,7 +132,7 @@ A missing segment or damaged-record count means a zero-hit result may be incompl
 
 `search --limit N` and `read --limit N` start with up to N matches in rollout order. Use `--since TIME` for records at or after an ISO 8601 timestamp with a time zone, `--window current` for the open window, `--window N` for a numbered window, or `--turn ID` for one turn. Pass a non-null `next_cursor` to `--cursor` with the same source and query.
 
-`search`, `read`, and `transcript` can include rolled-back turns. `--origin current` selects the thread's own records across windows. Use `--origin inherited` for inherited records or `--origin unknown` for ambiguous legacy records. `lineage` distinguishes a spawn parent from a fork parent. If `timestamp_origin` is `copied_at`, query `forked_from_thread_id` for the original time.
+`search`, `read`, and `transcript` can include rolled-back turns. `--origin current` selects the thread's own records across windows. Use `--origin inherited` for inherited records or `--origin unknown` for ambiguous legacy records. `lineage` distinguishes a spawn parent from a fork parent. If `timestamp_origin` is `copied_at`, query the source identified by `forked_from_thread_id` or `copied_from_thread_id` for the original time.
 
 ### Discover record types
 
@@ -283,10 +282,10 @@ Use `search` or `transcript` if you know the phrase or message. `recover` compar
     } | with_entries(select(.value != null))'
 ```
 
-Check `.status`, candidate counts, and reported boundaries or gaps before reading `.messages`. If the replacement history is unavailable or incomplete, switch to a scoped history read. For malformed records, retry with `--salvage` and check `damaged_record_count`.
+Check `.status`, candidate counts, and reported boundaries or gaps before reading `.messages`. If the latest boundary was followed by a rollback or gap, select the intended boundary explicitly with `--window N` or inspect the relevant records directly. If the replacement history is unavailable or incomplete, switch to a scoped history read. For malformed records, retry with `--salvage` and check `damaged_record_count`.
 
 ### Inspect saved instructions or token counts
 
-`instructions --window N --role developer --limit 5` lists developer messages recorded in the selected window's replacement history. Use `--item N --chars 0:240` to read an excerpt by `.checkpoint_item` in the full replacement history.
+`instructions --window N --role developer --limit 5` lists developer messages recorded in the selected window's replacement history. Use `--item N --chars 0:240` to read an excerpt by `.checkpoint_item` in the full replacement history. With `status: ok`, an empty result means no matching text. With `status: no_replacement_history`, use `read --window N --role system --role developer` to inspect earlier records from the same source. The instructions carried into the next window are unknown.
 
-`tokens --window N` reports `.totals` for recorded usage. Use `--by-response` or `--by-summary` for details. A summary count comes from the matched response that produced the summary. `null` means unavailable. Reasoning counts describe whole responses, and summary counts can overlap output totals. Prefer recorded `total_tokens` for overall usage.
+`tokens --window N` reports `.totals` for recorded usage. Use `--by-response` or `--by-summary` for details. A summary count comes from the matched response that produced the summary. `null` means unavailable. Reasoning counts describe whole responses, and summary counts can overlap output totals. Use `.totals.total_tokens` for overall usage. If `.responses_with_usage.total_tokens` is smaller than `.response_count`, report the total as partial.

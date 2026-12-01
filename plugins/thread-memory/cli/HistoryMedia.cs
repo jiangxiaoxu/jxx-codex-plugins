@@ -12,7 +12,7 @@ namespace ThreadMemoryCli;
 internal sealed record HistoryAttachment(
     string Id, string Media, string Kind, int Part, int? CheckpointItem,
     string? ItemType, string? Role, string? ItemId, string Rollout, long Line,
-    string RecordType, string Origin, string? ThreadId, bool Copied, string? ForkedFromThreadId,
+    string RecordType, string Origin, string? ThreadId, HistoryCopySource? CopySource,
     string? Timestamp, string? TurnId,
     string? Path, string? ResolvedPath, string? Reference, string? MediaType, string? Raw)
 {
@@ -33,11 +33,7 @@ internal sealed record HistoryAttachment(
         })
             if (!string.IsNullOrEmpty(value))
                 result[name] = MediaText.OmitDataUrls(value);
-        if (Copied)
-        {
-            result["timestamp_origin"] = "copied_at";
-            result["forked_from_thread_id"] = ForkedFromThreadId;
-        }
+        CopySource?.AddTo(result);
         if (CheckpointItem is int checkpoint)
             result["checkpoint_item"] = checkpoint;
         return result;
@@ -206,7 +202,7 @@ internal static partial class HistoryMedia
                 yield return new(
                     row.Ref(medium, index), medium, source.Kind, part, checkpoint, kind, role, itemId,
                     Path.GetFileName(row.Path), row.Line, row.Type, row.Origin, row.OwnerThreadId,
-                    row.Copied, row.Copied ? row.Segment.Header.Text("forked_from_id") : null,
+                    row.CopySource,
                     row.Timestamp, payload.Text("turn_id") ?? row.Turn, source.Path, source.ResolvedPath,
                     source.Kind == "reference" ? source.Raw : null, source.MediaType, source.Raw);
             }

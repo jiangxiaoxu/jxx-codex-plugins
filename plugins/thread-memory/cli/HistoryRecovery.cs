@@ -87,22 +87,24 @@ internal static class HistoryRecovery
                     history.Add(message);
                 imageHistory.AddRange(images);
             }
+            else if (row.Type == "realtime_item" && RecordProjection.VoiceTranscript(row.Payload) is { } voice &&
+                voice.Text.StringValue() is { Length: > 0 } transcript)
+            {
+                history.Add(ProjectMessage(row, null, voice.Role, transcript, 0, [], maxChars));
+            }
             else if (row.Type == "event_msg")
             {
                 JsonElement item = row.ItemType == "item_completed" ? row.Payload.Get("item") : row.Payload;
                 if (HistoryChat.AsyncAssistantBody(row.ItemType, item) is { Length: > 0 } body)
                     history.Add(ProjectMessage(row, null, "assistant", body, 0, [], maxChars));
 
-                string? itemType = item.Text("type");
-                if (itemType is not ("user_message" or "UserMessage" or "view_image_tool_call" or "ImageView"
-                    or "image_generation_end" or "ImageGeneration" or "Extension") ||
-                    itemType == "Extension" && item.Text("kind") != "image_gen.generation")
-                    continue;
                 foreach (HistoryAttachment attachment in HistoryMedia.Scan(row, "image"))
                 {
-                    if (attachment.Kind == "local" && (attachment.ResolvedPath is not null || itemType is "user_message" or "UserMessage"))
+                    if (attachment.Role is not ("user" or "assistant" or "tool"))
+                        continue;
+                    if (attachment.Kind == "local")
                         eventImages.Add(MakeImage(row, attachment, row.ItemType!, eventPath: true));
-                    else if (attachment.Kind != "local" && itemType is "image_generation_end" or "ImageGeneration" or "Extension")
+                    else
                         imageHistory.Add(MakeImage(row, attachment, row.ItemType!));
                 }
             }
@@ -335,8 +337,7 @@ internal static class HistoryRecovery
             Image first = group.First();
             JsonObject record = (JsonObject)first.Locator.DeepClone();
             record["item_type"] = first.ItemType;
-            if (first.ItemType == "message")
-                record["role"] = first.Attachment.Role;
+            record["role"] = first.Attachment.Role;
             var rows = new JsonArray();
             foreach (Image image in group.OrderBy(image => image.Attachment.Part))
             {

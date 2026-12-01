@@ -65,25 +65,39 @@ internal static class ThreadMemory
     }
 
     private static Note? Initialize(HookStore store, string home, string threadId, HashSet<string> visiting,
-        Func<string, JsonElement>? readHeader, bool requireTopics, bool prepareForWrite = false, bool forInheritance = false)
+        Func<string, JsonElement>? readHeader, bool requireTopics, bool prepareForWrite = false, long? snapshotCutoff = null)
     {
+        if (visiting.Contains(threadId))
+            throw new InvalidDataException($"Cycle in rollout fork ancestry at {threadId}.");
+        bool initialized = false;
         using (var connection = store.OpenRead())
         {
             if (connection is not null)
             {
                 using var transaction = connection.BeginTransaction(deferred: true);
                 if (IsCleared(connection, threadId, transaction))
-                    return forInheritance ? null : throw ClearedThread(threadId);
-                var own = ReadNote(connection, threadId, transaction: transaction);
-                if ((!requireTopics && own is not null) || TopicNotes.IsInitialized(connection, threadId, transaction))
+                    return snapshotCutoff.HasValue ? null : throw ClearedThread(threadId);
+                var own = ReadNote(connection, threadId, snapshotCutoff, transaction);
+                if (own is not null && !requireTopics)
                     return own;
+                initialized = TopicNotes.IsInitialized(connection, threadId, transaction);
+                if (initialized && (snapshotCutoff is null || own is not null
+                    || ReadNote(connection, threadId, transaction: transaction) is null))
+                    return own;
+                if (!initialized && snapshotCutoff is long cutoff && ReadLegacy(connection, threadId, cutoff, transaction) is { } legacy)
+                    return legacy;
             }
         }
 
         string? original = SessionFiles.FindRollout(home, threadId);
-        string path = original ?? SessionFiles.FindRollout(home, threadId, current: true,
-            readHeader: readHeader is null ? null : ReadIndexHeader)
-            ?? throw new FileNotFoundException($"No local rollout found for {threadId}.");
+        string? path = original ?? SessionFiles.FindRollout(home, threadId, current: true,
+            readHeader: readHeader is null ? null : ReadIndexHeader);
+        if (path is null)
+        {
+            // A root that first wrote after the cutoff can have this completed timeline.
+            // Its stored history remains usable when the original rollout no longer exists.
+            return initialized ? null : throw new FileNotFoundException($"No local rollout found for {threadId}.");
+        }
         var header = (readHeader ?? SessionFiles.ReadHeader)(path);
         if (header.ValueKind == JsonValueKind.Undefined)
             throw new InvalidNoteRollout(path);
@@ -98,18 +112,20 @@ internal static class ThreadMemory
         bool root = (parent.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) && !attached && ownHistory;
         if (root || IsSubagent(header))
         {
+            if (initialized)
+                return null;
             if (!prepareForWrite)
             {
                 using var connection = store.OpenRead();
                 if (connection is null || (ReadNote(connection, threadId) is null && ReadLegacy(connection, threadId) is null))
                     return null;
             }
-            return InitializeRevisions(store, threadId, forInheritance: forInheritance);
+            return InitializeRevisions(store, threadId, forInheritance: snapshotCutoff.HasValue);
         }
 
         string parentThreadId;
         long forkUs;
-        bool copyTopics = !attached;
+        bool copyTopics = !attached && !initialized;
         try
         {
             if (original is null)
@@ -121,7 +137,7 @@ internal static class ThreadMemory
             visiting.Add(threadId);
             try
             {
-                PrepareParent(store, home, parentThreadId, forkUs, visiting, readHeader, copyTopics);
+                Initialize(store, home, parentThreadId, visiting, readHeader, copyTopics, snapshotCutoff: forkUs);
             }
             finally
             {
@@ -133,7 +149,7 @@ internal static class ThreadMemory
         {
             throw new InheritanceUnavailable(error);
         }
-        return InitializeRevisions(store, threadId, parentThreadId, forkUs, copyTopics, forInheritance);
+        return InitializeRevisions(store, threadId, parentThreadId, forkUs, copyTopics, snapshotCutoff.HasValue);
 
         JsonElement ReadIndexHeader(string filename)
         {
@@ -146,27 +162,6 @@ internal static class ThreadMemory
                 return default;
             }
         }
-    }
-
-    private static void PrepareParent(HookStore store, string home, string threadId, long cutoffUs, HashSet<string> visiting,
-        Func<string, JsonElement>? readHeader, bool requireTopics)
-    {
-        if (visiting.Contains(threadId))
-            throw new InvalidDataException($"Cycle in rollout fork ancestry at {threadId}.");
-
-        using (var connection = store.OpenRead())
-        {
-            if (connection is not null)
-            {
-                using var transaction = connection.BeginTransaction(deferred: true);
-                if (IsCleared(connection, threadId, transaction)
-                    || TopicNotes.IsInitialized(connection, threadId, transaction)
-                    || (!requireTopics && ReadNote(connection, threadId, transaction: transaction) is not null)
-                    || ReadLegacy(connection, threadId, cutoffUs, transaction) is not null)
-                    return;
-            }
-        }
-        Initialize(store, home, threadId, visiting, readHeader, requireTopics, forInheritance: true);
     }
 
     internal static void EnsureActive(SqliteConnection connection, string threadId, SqliteTransaction transaction)
@@ -223,28 +218,25 @@ internal static class ThreadMemory
         if (IsCleared(connection, threadId, transaction))
             return forInheritance ? null : throw ClearedThread(threadId);
         var existing = ReadNote(connection, threadId, transaction: transaction);
-        if (TopicNotes.IsInitialized(connection, threadId, transaction))
+        bool initialized = TopicNotes.IsInitialized(connection, threadId, transaction);
+        using var insert = CreateRevisionInsert(connection, transaction, threadId);
+        // A fallback write may have started the local timeline after the fork was born.
+        // Insert its birth revision so earlier descendants can snapshot that interval.
+        if (parent is not null && forkUs is long birth
+            && (existing is null || ReadNote(connection, threadId, birth, transaction) is null))
         {
-            transaction.Commit();
-            return existing;
+            var baseline = ReadNote(connection, parent, birth, transaction)
+                ?? ReadLegacy(connection, parent, birth, transaction);
+            AppendRevision(insert, baseline?.Summary, baseline is { Summary: not null } ? baseline.UpdatedUs : birth, birth);
         }
-
-        if (existing is null)
+        if (!initialized)
         {
-            using var insert = CreateRevisionInsert(connection, transaction, threadId);
-            if (parent is not null && forkUs is long birth)
-            {
-                var baseline = ReadNote(connection, parent, birth, transaction)
-                    ?? ReadLegacy(connection, parent, birth, transaction);
-                AppendRevision(insert, baseline?.Summary, baseline is { Summary: not null } ? baseline.UpdatedUs : birth, birth);
-            }
-            CopyLegacyRevisions(connection, transaction, insert, threadId, forkUs);
+            if (existing is null)
+                CopyLegacyRevisions(connection, transaction, insert, threadId, forkUs);
+            if (copyTopics && parent is not null && forkUs is long cutoff)
+                TopicNotes.CopySnapshot(connection, transaction, parent, threadId, cutoff);
+            TopicNotes.MarkInitialized(connection, transaction, threadId);
         }
-
-        // A previous fallback main write does not replace the fork's topic snapshot.
-        if (copyTopics && parent is not null && forkUs is long cutoff)
-            TopicNotes.CopySnapshot(connection, transaction, parent, threadId, cutoff);
-        TopicNotes.MarkInitialized(connection, transaction, threadId);
 
         var current = ReadNote(connection, threadId, transaction: transaction);
         transaction.Commit();
