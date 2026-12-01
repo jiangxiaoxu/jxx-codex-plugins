@@ -1,6 +1,6 @@
 ---
 name: thread-memory
-description: Maintain a main Markdown checkpoint and topic notes for a Codex thread. Resume after a context reset or compaction, return to a prior topic, or look up messages, instructions, tool calls, and attachments in accessible local Codex history.
+description: Maintain a main Markdown checkpoint and topic notes for a Codex thread. Resume after a context reset, return to a prior topic, or look up messages, instructions, tool calls, and attachments in accessible local Codex history.
 ---
 
 # Thread Memory
@@ -11,7 +11,7 @@ Use `& $cli --help` for quick examples and `& $cli COMMAND --help` for options. 
 
 ## Resume after a context reset
 
-After a reset or compaction, start with the topic directory and main note. Either read can still be useful if the other fails.
+After a context reset, start with the topic directory and main note. Either read can still be useful if the other fails.
 
 ```powershell
 $PSNativeCommandUseErrorActionPreference = $false
@@ -41,7 +41,7 @@ Send complete UTF-8 Markdown to `memory write --note main` for the main note or 
 
 To inspect only a topic's body, [skip its first three lines in the preview](references/manual.md#inspect-a-topic-body). Keep the full note for writes.
 
-Notes stay with the thread across compaction. On first memory access, an ordinary main-thread fork copies the source notes still available from its creation time. Subagents start with their own empty set of notes, including when they inherit chat history.
+Notes stay with the thread across context resets. On first memory access, an ordinary main-thread fork copies the source notes still available from its creation time. Subagents start with their own empty set of notes, including when they inherit chat history.
 
 Keep receipts separate from the Markdown. Writes report the note ID and stored UTF-8 bytes, with size guidance above 20 KiB. If a write reports truncation, shorten the original Markdown and retry.
 
@@ -58,8 +58,9 @@ Use the [PowerShell setup](references/manual.md#powershell-setup) before running
 | A known `call_id` or `item_id` | `search TOOL_ID --role tool`, then match `.call_id` or `.item_id` exactly in `.items[]`. |
 | Candidate tool records | `read --tool NAME --metadata-only`, or `read --role tool --metadata-only` if the name is unknown. Scope by time, window, or turn. |
 | Images or audio | `attachments --ref REF` for a known record. See [attachments](references/manual.md#find-and-export-attachments). |
-| Material omitted from a Codex compaction snapshot | `recover`. See [compaction](references/manual.md#compaction-and-usage). |
-| Recorded compaction instructions or token usage | `instructions --window N` or `tokens`. |
+| Recorded token usage | `tokens`. |
+
+For details that notes and ordinary history lookups do not resolve, see [context window history](references/manual.md#context-window-history-and-token-usage).
 
 For tool records, `search` matches metadata only. Check payload text with `tool-input --id INPUT_ID` or `tool-output --id OUTPUT_ID`, using the record's `input_id` or `output_id` respectively. See [tool lookup examples](references/manual.md#tool-calls-and-payloads).
 

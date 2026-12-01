@@ -1,6 +1,6 @@
 # Thread Memory user manual
 
-[PowerShell setup](#powershell-setup) | [Notes](#maintain-topic-notes) | [Chat and records](#chat-and-rollout-records) | [Tool calls](#tool-calls-and-payloads) | [Attachments](#find-and-export-attachments) | [Compaction and usage](#compaction-and-usage)
+[PowerShell setup](#powershell-setup) | [Notes](#maintain-topic-notes) | [Chat and records](#chat-and-rollout-records) | [Tool calls](#tool-calls-and-payloads) | [Attachments](#find-and-export-attachments) | [Context window history and token usage](#context-window-history-and-token-usage)
 
 ## PowerShell setup
 
@@ -131,7 +131,7 @@ A missing segment or damaged-record count means a zero-hit result may be incompl
 
 ### Scope and page results
 
-`search --limit N` and `read --limit N` start with up to N matches in rollout order. Use `--since TIME` for records at or after an ISO 8601 timestamp with a time zone, `--window current` for the open window, `--window N` for a numbered checkpoint window, or `--turn ID` for one turn. Pass a non-null `next_cursor` to `--cursor` with the same source and query.
+`search --limit N` and `read --limit N` start with up to N matches in rollout order. Use `--since TIME` for records at or after an ISO 8601 timestamp with a time zone, `--window current` for the open window, `--window N` for a numbered window, or `--turn ID` for one turn. Pass a non-null `next_cursor` to `--cursor` with the same source and query.
 
 `search`, `read`, and `transcript` can include rolled-back turns. `--origin current` selects the thread's own records across windows. Use `--origin inherited` for inherited records or `--origin unknown` for ambiguous legacy records. `lineage` distinguishes a spawn parent from a fork parent. If `timestamp_origin` is `copied_at`, query `forked_from_thread_id` for the original time.
 
@@ -161,7 +161,7 @@ if ($messageRef) {
 
 ### Recorded instructions
 
-Use `read --role system`, `read --role developer`, or `search --role developer "phrase"`. Check `kind` and `item_type` for provenance. `message` is an explicit item, `base_instructions` is the saved session snapshot, and `developer_instructions` is a collaboration-mode setting that can repeat across turns. See [compaction and usage](#compaction-and-usage) for instructions inside a checkpoint.
+Use `read --role system`, `read --role developer`, or `search --role developer "phrase"`. Check `kind` and `item_type` for provenance. `message` is an explicit item, `base_instructions` is the saved session snapshot, and `developer_instructions` is a collaboration-mode setting that can repeat across turns. See [context window history](#context-window-history-and-token-usage) for instructions in a window's recorded replacement history.
 
 ## Tool calls and payloads
 
@@ -264,13 +264,15 @@ if ($imageId) {
 
 Check `.invalid_id_count`, `.unknown_ids`, and per-item `.export_error` in the receipt even when the command exits successfully. For batch export, pipe newline-delimited IDs to `--id -`.
 
-## Compaction and usage
+## Context window history and token usage
 
-`inspect` lists recent Codex compaction snapshots. Use `windows --limit 8` for a paged list with `window`, `first_at`, `last_at`, and `compacted_at`. Pass a numbered window to `recover` or `instructions`. Window `0` can refer to an inherited initial snapshot. The open window follows the latest snapshot and has `compacted_at: null`. Time ranges on `windows` match overlapping windows.
+Codex records a Token Budget context reset in the local rollout as a `compacted` record with `replacement_history`. The reset installs the new window without generating a summary. The same queries work for windows that carry a generated summary, including older records with the needed fields. The CLI reads the recorded replacement history and does not decrypt encrypted summaries.
+
+`inspect` lists recent window boundaries. Use `windows --limit 8` for a paged list with `window`, `first_at`, `last_at`, and `compacted_at`. Pass a numbered window to `recover` or `instructions`. Window `0` can refer to an inherited initial boundary. The open window follows the latest recorded boundary and has `compacted_at: null`. Time ranges on `windows` match overlapping windows.
 
 ### Recover a missing detail
 
-Use `search` or `transcript` if you know the phrase or message. Use `recover` for a small batch of excerpts that the checkpoint did not carry forward verbatim. A summary can express the omitted text in different words. Without `--window`, recovery uses the latest eligible checkpoint written by the selected thread in its active rollout. Pass a recovered `image_id` to `export-image --id ID --original` for full resolution.
+Use `search` or `transcript` if you know the phrase or message. `recover` compares messages and images before the selected boundary with those retained in the recorded replacement history. A historical summary can express an omitted message in different words. Without `--window`, recovery uses the latest eligible boundary written by the selected thread in its active rollout. Pass a recovered `image_id` to `export-image --id ID --original` for full resolution.
 
 ```powershell
 & $cli recover @source --max-images 0 --max-messages 4 --max-chars 1200 |
@@ -285,6 +287,6 @@ Check `.status`, candidate counts, and reported boundaries or gaps before readin
 
 ### Inspect saved instructions or token counts
 
-`instructions --window N --role developer --limit 5` lists developer messages from a checkpoint snapshot. Use `--item N --chars 0:240` to read an excerpt by `.checkpoint_item` in the full replacement history.
+`instructions --window N --role developer --limit 5` lists developer messages recorded in the selected window's replacement history. Use `--item N --chars 0:240` to read an excerpt by `.checkpoint_item` in the full replacement history.
 
-`tokens --window N` reports `.totals` for recorded usage. Use `--by-response` or `--by-summary` for details. A summary count comes from its matched compaction response. `null` means unavailable. Reasoning counts describe whole responses, and summary counts can overlap output totals. Prefer recorded `total_tokens` for overall usage.
+`tokens --window N` reports `.totals` for recorded usage. Use `--by-response` or `--by-summary` for details. A summary count comes from the matched response that produced the summary. `null` means unavailable. Reasoning counts describe whole responses, and summary counts can overlap output totals. Prefer recorded `total_tokens` for overall usage.
