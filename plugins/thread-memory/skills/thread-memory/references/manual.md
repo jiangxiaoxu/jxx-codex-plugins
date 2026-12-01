@@ -45,7 +45,7 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 & $cli memory read @target --note $newId
 ```
 
-A successful write reports saved UTF-8 bytes and gives size guidance above 20 KiB. Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
+A successful write returns one line with the note ID and its stored UTF-8 byte count, with size guidance above 20 KiB. Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
 
 Use `memory delete ID` for an authorized deletion. It archives the topic and removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
