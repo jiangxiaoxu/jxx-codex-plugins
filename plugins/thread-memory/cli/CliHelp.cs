@@ -171,11 +171,11 @@ internal static class CliHelp
     private static (string Purpose, string[] Examples, string Details) Describe(string command) => command switch
     {
         "memory" => ("Manage a thread's main note and topic notes.", [], ""),
-        "inspect" => ("Summarize rollout segments and compaction checkpoints.", ["--thread UUID"],
-            "JSON includes segments, checkpoint_count, and up to five recent checkpoints. Use windows for the full list."),
+        "inspect" => ("Summarize rollout segments and recorded window boundaries.", ["--thread UUID"],
+            "JSON includes segments and checkpoint_count, the total number of recorded window boundaries. The checkpoints array lists up to five recent boundaries. Use windows for the full list."),
         "lineage" => ("Trace a thread's fork ancestry and rollout sources.", ["--thread UUID"],
             "JSON fork_chain starts with the selected thread. fork_chain_end explains why the walk stopped."),
-        "windows" => ("List compaction windows and their source locations.", ["--window current"],
+        "windows" => ("List context windows and their rollout locations.", ["--window current"],
             "JSON .items lists matching windows. Add --with-tokens for totals or pass next_cursor to --cursor to continue."),
         "tokens" => ("Report token usage totals or page through usage details.",
             ["--window current", "--window current --by-response --limit 5"],
@@ -207,8 +207,8 @@ internal static class CliHelp
             "Copy .items[].output_id from search or read and keep the same rollout source.\n" +
             "Find candidates with search RECORDED_ID --role tool, then compare the full call_id or item_id.\n" +
             "JSON text is in .items[].text. Use --pointer for a typed .value."),
-        "instructions" => ("Read system or developer messages in a compaction snapshot.", ["--window 2 --role developer --limit 5"],
-            "Find checkpoint numbers with windows. JSON .items[].checkpoint_item is the index accepted by --item."),
+        "instructions" => ("Read system or developer messages from a window's recorded replacement history.", ["--window 2 --role developer --limit 5"],
+            "Find window numbers with windows. JSON .items[].checkpoint_item is the index accepted by --item."),
         "transcript" => ("Read recorded user and assistant messages.", ["--last 6", "--limit 6", "--limit 6 --cursor CURSOR"],
             "Recent messages: --last N returns the tail, with next_cursor set to null in JSON. Omit --cursor.\n" +
             "Forward pages: use --limit and continue the same query with --cursor. Omit --last.\n" +
@@ -225,7 +225,7 @@ internal static class CliHelp
         "export-audio" => ("Export audio selected by attachment_id.", ["--id ID"],
             "JSON .attachments reports audio_file. Local audio is not copied.\n" +
             "Check invalid_id_count, unknown_ids, and per-item export_error."),
-        "recover" => ("Find messages and images missing from a compaction snapshot.", ["--window 2 --max-images 0"],
+        "recover" => ("Find messages and images omitted from a window's recorded replacement history.", ["--window 2 --max-images 0"],
             "Check JSON status and candidate counts. Results show content missing verbatim from the replacement history."),
         _ => throw new InvalidOperationException($"Missing help for {command}."),
     };
@@ -247,9 +247,9 @@ internal static class CliHelp
         "--origin" => ("ORIGIN", "Ownership: all (default), current (own records), inherited, or unknown."),
         "--window" => command switch
         {
-            "instructions" => ("N", "Required numbered compaction checkpoint from windows."),
-            "recover" => ("N", "Numbered checkpoint from windows (default: latest own checkpoint in the active rollout)."),
-            _ => ("N|current", "Select a numbered checkpoint or the open window."),
+            "instructions" => ("N", "Required. Use a closed window number from windows."),
+            "recover" => ("N", "Select a closed window by number. Defaults to the latest boundary written by the selected thread in its active rollout."),
+            _ => ("N|current", "Select a closed window by number or the open window with current."),
         },
         "--segment" => ("NAME_OR_ID", "Restrict to one rollout segment."),
         "--lines" => command is "tool-input" or "tool-output"
