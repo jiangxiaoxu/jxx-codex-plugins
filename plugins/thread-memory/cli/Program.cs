@@ -16,7 +16,7 @@ internal static partial class Program
     private const int StdOutputHandle = -11;
     private const string Truncation = "\n\n[Summary truncated]";
     private static readonly string NoteSizeNotice = FormattableString.Invariant(
-        $"Keep the note at or below {NoteNoticeThresholdKiB} KiB unless essential details need more space. Stay within {NoteWritingLimitKiB} KiB.");
+        $"Aim for {NoteNoticeThresholdKiB} KiB or less, with up to {NoteWritingLimitKiB} KiB for essential details.");
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static int Main(string[] args)
@@ -203,7 +203,7 @@ internal static partial class Program
                 return WriteStdout(output => output.Write(Utf8.GetBytes(topic.Markdown)));
             case "write" when noteId is string writeId && writeId != "main":
                 var saved = TopicNotes.Write(store, home, threadId, writeId, ReadTopicMarkdown(), readHeader: ReadNoteHeader);
-                return WriteNoteReceipt($"{(saved.Created ? "Created" : "Updated")} topic note: {saved.Note.Id}.", saved.Note.Markdown);
+                return WriteNoteReceipt(saved.Note.Id, saved.Created ? "created" : "updated", saved.Note.Markdown);
             case "delete":
                 string topicId = options.MemoryDeleteId!;
                 if (!TopicNotes.Delete(store, home, threadId, topicId, readHeader: ReadNoteHeader))
@@ -245,23 +245,24 @@ internal static partial class Program
 
         if (ThreadMemory.SaveForCli(store, threadId, summary, current?.Revision ?? 0) is null)
             throw new ArgumentException("thread note changed before saving. Read the thread note again.");
-        return WriteNoteReceipt("Note saved.", summary, truncated, inheritance);
+        return WriteNoteReceipt("main", "saved", summary, truncated, inheritance);
     }
 
     private static CliInputException MissingTopic(string id) =>
         new($"No topic note with ID '{id}'. Run memory topics to list topic IDs.", "note_not_found");
 
-    private static int WriteNoteReceipt(string action, string markdown, bool truncated = false, string? inheritance = null)
+    private static int WriteNoteReceipt(string noteId, string action, string markdown, bool truncated = false, string? inheritance = null)
     {
         int bytes = Utf8.GetByteCount(markdown);
         var receipt = new StringBuilder();
-        receipt.Append(FormattableString.Invariant($"{action} Total size: {bytes:N0} UTF-8 bytes.\n"));
-        if (bytes > NoteNoticeThresholdKiB * 1024)
-            receipt.Append(NoteSizeNotice).Append('\n');
+        receipt.Append(FormattableString.Invariant($"Note '{noteId}' {action}. Stored size: {bytes:N0} UTF-8 bytes."));
         if (truncated)
-            receipt.Append("The note was truncated to the save limit.\n");
+            receipt.Append(FormattableString.Invariant($" Input exceeded {MaxNoteBytes / 1024} KiB and was truncated."));
+        if (bytes > NoteNoticeThresholdKiB * 1024)
+            receipt.Append(' ').Append(NoteSizeNotice);
         if (inheritance is not null)
-            receipt.Append("Note inheritance was unavailable: ").Append(MediaText.OmitDataUrls(inheritance)).Append('\n');
+            receipt.Append(" Note inheritance was unavailable: ").Append(MediaText.OmitDataUrls(inheritance).ReplaceLineEndings(" "));
+        receipt.Append('\n');
         return WriteStdout(output => output.Write(Utf8.GetBytes(receipt.ToString())));
     }
 

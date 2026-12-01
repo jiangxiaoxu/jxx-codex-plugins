@@ -43,7 +43,7 @@ To inspect only a topic's body, [skip its first three lines in the preview](refe
 
 Notes stay with the thread across compaction. On first memory access, an ordinary main-thread fork copies the source notes still available from its creation time. Subagents start with their own empty set of notes, including when they inherit chat history.
 
-Keep receipts separate from the Markdown. Main and topic writes report saved UTF-8 bytes and give size guidance above 20 KiB. If a main note is truncated or a topic write is rejected for size, shorten the original Markdown and retry.
+Keep receipts separate from the Markdown. Main and topic writes report the note ID and stored UTF-8 bytes, with size guidance above 20 KiB. If a main note is truncated or a topic write is rejected for size, shorten the original Markdown and retry.
 
 ## Look up rollout history
 

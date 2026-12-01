@@ -85,7 +85,8 @@ internal static class CliHelp
                 A description must be nonblank and single-line, even after decoding JSON escapes in quotes.
                 The header counts toward the whole topic's limit.
                 Topic IDs are 1 to 64 lowercase ASCII letters, digits, or hyphens. Start and end with a letter or digit.
-                The ID main selects the main note. The receipt reports creation or update for topics and saved bytes for all notes.
+                The ID main selects the main note. The one-line receipt shows the note ID and stored UTF-8 bytes.
+                Topic receipts distinguish creation from update.
                 Writes over {Program.NoteNoticeThresholdKiB} KiB also include size guidance.
                 The file examples use PowerShell 7.4 or later to send the existing UTF-8 bytes.
                 """, "Get-Content -AsByteStream -Raw .\\main.md | Thread-Memory memory write --note main" +

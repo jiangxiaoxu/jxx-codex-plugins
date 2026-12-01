@@ -179,7 +179,7 @@ async Task VerifyTopics(string home)
     AssertTopics(await Query(home, other, ["topics", "--thread", thread]), ("first", FirstDescription), ("second", secondDescription));
 
     const string UpdatedDescription = "Output filenames and nested paths";
-    string updated = Topic(UpdatedDescription, "## Rules\nUpdate the existing topic.");
+    string updated = Topic(UpdatedDescription, "## Rules\nUpdate the existing topic: 目录.");
     await AssertTopicSaved(home, thread, selectedId, updated, created: false);
     AssertRead(await Query(home, thread, ["read", "--note", selectedId]), updated);
     AssertTopics(await Query(home, thread, ["topics"]), ("first", UpdatedDescription), ("second", secondDescription));
@@ -342,8 +342,7 @@ async Task VerifyTopicFork(string home)
                 && topicsError.Stderr.StartsWith("Failed [invalid_input]: cannot inherit thread note:", StringComparison.Ordinal),
                 $"Malformed {field} must make inheritance unavailable: {topicsError.Stderr}");
             string localSave = await Query(home, malformed, ["write", "--note", "main"], stdin: OwnNote);
-            Require(localSave.Contains("Note inheritance was unavailable:", StringComparison.Ordinal),
-                $"A main note write with malformed {field} must use the inheritance fallback.");
+            AssertSaved(localSave, OwnNote, inheritance: $"cannot inherit thread note: Invalid fork parent for {malformed}.");
         }
 
         File.WriteAllText(path, verified);
@@ -356,10 +355,10 @@ async Task VerifyTopicFork(string home)
     string originalPath = Path.Combine(home, "sessions", $"rollout-2026-01-01T00-00-00-{uncertain}.jsonl");
     string revertPath = Path.ChangeExtension(originalPath, null) + $"_{Guid.NewGuid():D}.jsonl";
     File.Move(originalPath, revertPath);
-    string fallback = await Query(home, uncertain, ["write", "--note", "main"],
-        stdin: "Main note written while the original fork rollout was unavailable.");
-    Require(fallback.Contains("Note inheritance was unavailable:", StringComparison.Ordinal),
-        "The fork did not write its main note through the unavailable-inheritance fallback.");
+    const string FallbackNote = "Main note written while the original fork rollout was unavailable.";
+    string fallback = await Query(home, uncertain, ["write", "--note", "main"], stdin: FallbackNote);
+    AssertSaved(fallback, FallbackNote,
+        inheritance: $"cannot inherit thread note: Original rollout required for fork creation time of {uncertain}.");
     const string OwnMain = "Main note updated before the original fork rollout was restored.";
     await Query(home, uncertain, ["write", "--note", "main"], stdin: OwnMain);
     AssertRead(await Query(home, uncertain, ["read", "--note", "main"]), OwnMain);
@@ -432,8 +431,7 @@ static void AssertTopics(string json, params (string Id, string Description)[] e
 async Task AssertTopicSaved(string home, string thread, string id, string markdown, bool created, bool bom = false)
 {
     string result = await Query(home, thread, ["write", "--note", id], stdin: bom ? $"\uFEFF{markdown}" : markdown);
-    string action = $"{(created ? "Created" : "Updated")} topic note: {id}.";
-    AssertSaved(result, markdown, action: action);
+    AssertSaved(result, markdown, id: id, action: created ? "created" : "updated");
 }
 
 async Task AssertMemoryError(string home, string thread, string[] arguments, string code, int status = 1, string? stdin = null)
@@ -468,19 +466,19 @@ static string MakeRollout(string home, string? parent = null, string timestamp =
 static void AssertRead(string result, string expected) =>
     Require(result == expected, "The read did not return exactly the selected thread's saved Markdown.");
 
-static void AssertSaved(string result, string expected, bool truncated = false, string action = "Note saved.")
+static void AssertSaved(string result, string expected, bool truncated = false, string id = "main", string action = "saved",
+    string? inheritance = null)
 {
-    using var lines = new StringReader(result);
     int expectedBytes = Encoding.UTF8.GetByteCount(expected);
-    Require(lines.ReadLine() == FormattableString.Invariant($"{action} Total size: {expectedBytes:N0} UTF-8 bytes."),
-        "The receipt must start with the complete saved Markdown's UTF-8 byte count.");
-    if (expectedBytes > NoticeThreshold)
-        Require(lines.ReadLine() is { } notice && notice.Contains($"{NoticeThreshold / 1024} KiB", StringComparison.Ordinal)
-            && notice.Contains($"{WritingLimitKiB} KiB", StringComparison.Ordinal),
-            "The receipt omitted the note size guidance above the notice threshold.");
+    string receipt = FormattableString.Invariant($"Note '{id}' {action}. Stored size: {expectedBytes:N0} UTF-8 bytes.");
     if (truncated)
-        Require(lines.ReadLine() == "The note was truncated to the save limit.", "The receipt did not report truncation.");
-    Require(lines.ReadLine() is null, "The receipt contains unexpected lines.");
+        receipt += FormattableString.Invariant($" Input exceeded {Limit / 1024} KiB and was truncated.");
+    if (expectedBytes > NoticeThreshold)
+        receipt += FormattableString.Invariant(
+            $" Aim for {NoticeThreshold / 1024} KiB or less, with up to {WritingLimitKiB} KiB for essential details.");
+    if (inheritance is not null)
+        receipt += $" Note inheritance was unavailable: {inheritance}";
+    Require(result == receipt + '\n', $"Unexpected single-line save receipt for note '{id}': {result}");
 }
 
 async Task<string> Query(string home, string thread, string[] arguments, string? stdin = null)
