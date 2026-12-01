@@ -23,7 +23,7 @@ if ($topicsExit -ne 0) { exit $topicsExit }
 exit $mainExit
 ```
 
-Use the current request to identify relevant topics by ID and description. Read the ones you need with `memory read --note ID`, even if the main note omits them. When you need only part of a long note, [list its headings and read the relevant section](references/manual.md#read-part-of-a-thread-note). Split larger batches as needed to keep the output readable.
+Use the current request to identify relevant topics by ID and description. Follow the main note's next steps that still apply to the current request, using `memory read --note ID` when you reach a step that calls for a topic note or when a note would help with the work at hand. When you need only part of a long note, [list its headings and read the relevant section](references/manual.md#read-part-of-a-thread-note). Split larger batches as needed to keep the output readable.
 
 A successful main read with empty output means the note has yet to be saved. Diagnose a failed read before writing a replacement. Notes survive rollback, so check that saved requests and decisions still apply to the current conversation. If a decision remains uncertain, verify the missing facts through [rollout history](#look-up-rollout-history). If the active request is still unclear, ask before acting on it.
 
