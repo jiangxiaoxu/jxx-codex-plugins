@@ -34,15 +34,15 @@ internal static class Program
                     ["default"] = "note_updated",
                 },
             }), []),
-        new("handoff_children", "List subagent notes", "List spawned descendants with notes under a main thread.",
+        new("handoff_children", "List subagents with notes", "List spawned descendants with saved main or topic notes under a main thread.",
             Paging(new()
             {
                 ["thread_id"] = ThreadId.DeepClone(),
                 ["include_inherited"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             }), ["thread_id"]),
-        new("handoff_topics", "List topic notes", "List the selected thread's topic note IDs and descriptions.",
-            new() { ["thread_id"] = ThreadId.DeepClone() }, ["thread_id"]),
-        new("handoff_read", "Read current thread note", "Read the main note, a topic note, or an inherited subagent snapshot.",
+        new("handoff_topics", "List topic notes", "List a main thread or subagent's topic note IDs and descriptions, optionally as of a fork.",
+            new() { ["thread_id"] = ThreadId.DeepClone(), ["from_fork"] = ThreadId.DeepClone() }, ["thread_id"]),
+        new("handoff_read", "Read thread note", "Read a main or topic note, optionally as of a fork for an inherited subagent.",
             new()
             {
                 ["thread_id"] = ThreadId.DeepClone(), ["from_fork"] = ThreadId.DeepClone(), ["note_id"] = NoteId.DeepClone(),

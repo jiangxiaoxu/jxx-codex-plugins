@@ -29,6 +29,7 @@ try
     await VerifyUnarchivedForkAfterTopicArchive(Path.Combine(temporary.Path, "unarchived-fork"), panel, cli);
     await VerifyChildDirectory(Path.Combine(temporary.Path, "children"), panel, cli);
     await VerifyForkDirectory(Path.Combine(temporary.Path, "fork-children"), panel, cli);
+    await VerifySubagentTopicOwners(Path.Combine(temporary.Path, "child-topics"), panel, cli);
     await VerifyCleanup(Path.Combine(temporary.Path, "cleanup"), panel, cli);
     await VerifySearchOnlyCleanup(Path.Combine(temporary.Path, "search-only-cleanup"), panel, cli);
     Console.WriteLine("Thread Memory MCP panel checks passed.");
@@ -85,6 +86,10 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         && Annotations("handoff_read").GetProperty("readOnlyHint").GetBoolean()
         && Annotations("handoff_cleanup").GetProperty("destructiveHint").GetBoolean(),
         "Note browsing and deleted-thread cleanup must advertise their effects.");
+    var topicsSchema = tools.Single(tool => tool.GetProperty("name").GetString() == "handoff_topics").GetProperty("inputSchema");
+    Check(topicsSchema.GetProperty("properties").GetProperty("from_fork").GetProperty("format").GetString() == "uuid"
+        && topicsSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()).SequenceEqual(["thread_id"]),
+        "The topic directory must advertise an optional fork scope.");
 
     var entrypoint = tools.Single(tool => tool.GetProperty("name").GetString() == "handoff_manager");
     var metadata = entrypoint.GetProperty("_meta");
@@ -693,6 +698,120 @@ static async Task VerifyForkDirectory(string home, string panel, string cli)
             """, ("$path", path), ("$child", child), ("$parent", parent));
         WriteRollout(home, child, archived, source: new { subagent = new { thread_spawn = new { parent_thread_id = parent } } });
     }
+}
+
+static async Task VerifySubagentTopicOwners(string home, string panel, string cli)
+{
+    Directory.CreateDirectory(home);
+    await using var mcp = new McpClient(panel, home);
+    string root = NewId(), child = NewId(), mixed = NewId();
+    string early = NewId(), beforeArchive = NewId(), atArchive = NewId();
+    string database = CreateThreadIndex(home);
+    foreach (string id in new[] { root, child, mixed, early, beforeArchive, atArchive })
+        AddThread(database, id, "Thread", null, archived: false, updatedMs: 0);
+    Execute(database, "INSERT INTO thread_spawn_edges VALUES ($root, $child, 'closed'), ($root, $mixed, 'closed')",
+        ("$root", root), ("$child", child), ("$mixed", mixed));
+    WriteRollout(home, root);
+    var subagent = new { subagent = new { thread_spawn = new { parent_thread_id = root } } };
+    WriteRollout(home, child, source: subagent);
+    WriteRollout(home, mixed, source: subagent);
+
+    const string shared = "shared";
+    await SaveTopic(cli, home, child, shared, "Before fork", "Historical subagent body");
+    var first = await ReadTopic(child, shared);
+    string firstAt = first.GetProperty("updated_at").GetString()!;
+    WriteRollout(home, early, forkedFrom: root, timestamp: firstAt);
+    var mainDirectory = await mcp.Tool("handoff_list");
+    var childDirectory = await mcp.Tool("handoff_children", new { thread_id = root });
+    var noMain = await mcp.Tool("handoff_read", new { thread_id = child });
+    Check(ThreadIds(mainDirectory).SequenceEqual([root]) && ThreadIds(childDirectory).SequenceEqual([child])
+        && mainDirectory.GetProperty("items")[0].GetProperty("child_note_count").GetInt32() == 1
+        && mainDirectory.GetProperty("items")[0].GetProperty("latest_at").GetString() == firstAt
+        && childDirectory.GetProperty("items")[0].GetProperty("latest_at").GetString() == firstAt
+        && !noMain.GetProperty("note_available").GetBoolean() && noMain.GetProperty("has_topics").GetBoolean(),
+        "A saved subagent topic alone must make its main thread and owner discoverable.");
+
+    await SaveTopic(cli, home, child, shared, "Updated after fork", "Updated subagent body");
+    await RunCli(cli, home, child, null, "memory", "delete", shared);
+    long archiveAt = MemoryScalar(home, """
+        SELECT effective_us FROM topic_revisions
+        WHERE thread_id = $id AND note_id = 'shared' AND archived = 1
+        """, child);
+    WriteRollout(home, beforeArchive, forkedFrom: root, timestamp: FormatTime(archiveAt - 1));
+    WriteRollout(home, atArchive, forkedFrom: root, timestamp: FormatTime(archiveAt));
+    var noTopics = await mcp.Tool("handoff_read", new { thread_id = child });
+    Check(!(await mcp.Tool("handoff_list")).GetProperty("items").EnumerateArray().Any()
+        && (await Topics(child)).GetArrayLength() == 0
+        && !noTopics.GetProperty("note_available").GetBoolean() && !noTopics.GetProperty("has_topics").GetBoolean(),
+        "A currently archived last topic must leave no current child note group.");
+    var archivedNow = await mcp.Tool("handoff_children", new { thread_id = early, include_inherited = true });
+    Check(ThreadIds(archivedNow).SequenceEqual([child]) && (await Topics(child, early)).GetArrayLength() == 1,
+        "A historical topic-only child must remain discoverable while it has no current notes.");
+
+    await SaveTopic(cli, home, child, shared, "Recreated", "Current subagent body");
+    await SaveTopic(cli, home, child, "late", "Created after archive", "Never inherited by any test fork");
+    await SaveTopic(cli, home, root, shared, "Root topic", "Root body");
+    await SaveNote(cli, home, mixed, "Mixed owner main note");
+    await SaveTopic(cli, home, mixed, shared, "Mixed owner topic", "Mixed owner body");
+    string mixedLatest = (await ReadTopic(mixed, shared)).GetProperty("updated_at").GetString()!;
+    var currentGroup = (await mcp.Tool("handoff_list")).GetProperty("items")[0];
+    var currentChildren = await mcp.Tool("handoff_children", new { thread_id = root });
+    Check(currentGroup.GetProperty("child_note_count").GetInt32() == 2
+        && currentGroup.GetProperty("latest_at").GetString() == mixedLatest
+        && ThreadIds(currentChildren).SequenceEqual([mixed, child])
+        && currentChildren.GetProperty("items")[0].GetProperty("latest_at").GetString() == mixedLatest,
+        "A subagent with both note types must count once and take its newest note timestamp.");
+    Check((await ReadTopic(root, shared)).GetProperty("body").GetString() == "Root body"
+        && (await ReadTopic(child, shared)).GetProperty("body").GetString() == "Current subagent body"
+        && (await ReadTopic(mixed, shared)).GetProperty("body").GetString() == "Mixed owner body"
+        && (await mcp.Tool("handoff_read", new { thread_id = mixed })).GetProperty("summary").GetString() == "Mixed owner main note"
+        && (await Topics(root)).GetArrayLength() == 1 && (await Topics(child)).GetArrayLength() == 2,
+        "Identical topic IDs must identify distinct notes under each verified thread.");
+
+    var earlyChildren = await mcp.Tool("handoff_children", new { thread_id = early, include_inherited = true });
+    var earlyRow = earlyChildren.GetProperty("items")[0];
+    var earlyMain = await mcp.Tool("handoff_read", new { thread_id = child, from_fork = early });
+    var earlyTopics = await Topics(child, early);
+    var earlyNote = await ReadTopic(child, shared, early);
+    Check(ThreadIds(earlyChildren).SequenceEqual([child]) && earlyRow.GetProperty("inherited").GetBoolean()
+        && earlyRow.GetProperty("latest_at").GetString() == firstAt
+        && !earlyMain.GetProperty("note_available").GetBoolean() && earlyMain.GetProperty("has_topics").GetBoolean()
+        && earlyTopics.GetArrayLength() == 1 && earlyTopics[0].GetProperty("description").GetString() == "Before fork"
+        && earlyNote.GetProperty("body").GetString() == "Historical subagent body"
+        && earlyNote.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
+        "Historical listing and reads must find a topic-only subagent and use the same pre-fork revision.");
+
+    var before = await Topics(child, beforeArchive);
+    var archived = await mcp.Tool("handoff_read", new { thread_id = child, from_fork = atArchive });
+    Check(before.GetArrayLength() == 1 && before[0].GetProperty("description").GetString() == "Updated after fork"
+        && (await ReadTopic(child, shared, beforeArchive)).GetProperty("body").GetString() == "Updated subagent body"
+        && (await Topics(child, atArchive)).GetArrayLength() == 0
+        && !archived.GetProperty("note_available").GetBoolean() && !archived.GetProperty("has_topics").GetBoolean()
+        && !ThreadIds(await mcp.Tool("handoff_children", new { thread_id = atArchive, include_inherited = true })).Any(),
+        "Historical scopes must apply the archive's effective time and exclude later revisions and new topics.");
+    await mcp.ExpectError("handoff_read", new { thread_id = child, from_fork = early, note_id = "late" }, "note_not_found");
+    await mcp.ExpectError("handoff_read", new { thread_id = child, from_fork = atArchive, note_id = shared }, "note_not_found");
+    await mcp.ExpectError("handoff_read", new { thread_id = root, from_fork = early, note_id = shared }, "note_not_found");
+    Check((await Topics(root, early)).GetArrayLength() == 0, "Historical topic reads must be scoped to verified subagents.");
+
+    Execute(database, "UPDATE backfill_state SET status = 'running' WHERE id = 1");
+    Check((await mcp.Tool("handoff_read", new { thread_id = child })).GetProperty("note_available").ValueKind == JsonValueKind.Null,
+        "An unavailable subagent index must leave a topic-only owner's missing main state unknown.");
+    await mcp.ExpectError("handoff_topics", new { thread_id = child }, "thread_unavailable");
+    await mcp.Finish();
+
+    async Task<JsonElement> Topics(string owner, string? fork = null) =>
+        (fork is null
+            ? await mcp.Tool("handoff_topics", new { thread_id = owner })
+            : await mcp.Tool("handoff_topics", new { thread_id = owner, from_fork = fork })).GetProperty("items");
+
+    Task<JsonElement> ReadTopic(string owner, string id, string? fork = null) =>
+        fork is null
+            ? mcp.Tool("handoff_read", new { thread_id = owner, note_id = id })
+            : mcp.Tool("handoff_read", new { thread_id = owner, note_id = id, from_fork = fork });
+
+    static string FormatTime(long timestamp) => DateTime.UnixEpoch.AddTicks(checked(timestamp * 10))
+        .ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
 }
 
 static async Task VerifyCleanup(string home, string panel, string cli)
