@@ -23,7 +23,7 @@ if ($topicsExit -ne 0) { exit $topicsExit }
 exit $mainExit
 ```
 
-Use the current request to identify relevant topics by ID and description. Read the ones you need with `memory read --note ID`, even if the main note omits them. Split larger batches as needed to keep the output readable.
+Use the current request to identify relevant topics by ID and description. Read the ones you need with `memory read --note ID`, even if the main note omits them. When you need only part of a long note, [list its headings and read the relevant section](references/manual.md#read-part-of-a-thread-note). Split larger batches as needed to keep the output readable.
 
 A successful main read with empty output means the note has yet to be saved. Diagnose a failed read before writing a replacement. If the current conversation and relevant notes leave a decision uncertain, verify the missing facts through [rollout history](#look-up-rollout-history). If the active request is still unclear, ask before acting on it.
 
@@ -41,7 +41,7 @@ Use the main note for the active goal, open requests, key decisions and constrai
 
 Check a successful `memory topics` listing before creating a topic. If durable details need their own note and no existing topic fits, choose a short ID absent from the listing. The ID `main` is reserved for the main note. Give the topic a single-line `description` header that says when to open it.
 
-Send complete UTF-8 Markdown to `memory write --note main` for the main note or `memory write --note ID` for a topic. Reuse the note ID and any `--thread` or `--codex-home` options from the read. Keep the topic header and update its `description` when the note's scope changes. If the displayed read is clipped, capture the full Markdown in the shell before editing. See [topic note examples](references/manual.md#maintain-topic-notes) and [partial inspection](references/manual.md#read-part-of-a-thread-note).
+Send complete UTF-8 Markdown to `memory write --note main` for the main note or `memory write --note ID` for a topic. Reuse the note ID and any `--thread` or `--codex-home` options from the read. Keep the topic header and update its `description` when the note's scope changes. If the displayed read is clipped, capture the full Markdown in the shell before editing. See [topic note examples](references/manual.md#maintain-topic-notes).
 
 To inspect only a topic's body, [skip its first three lines in the preview](references/manual.md#inspect-a-topic-body). Keep the full note for writes.
 
