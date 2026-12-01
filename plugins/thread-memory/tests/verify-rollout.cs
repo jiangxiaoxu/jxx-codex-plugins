@@ -1,9 +1,12 @@
 #:include legacy-reference.cs
+using System.Buffers.Text;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ZstdSharp;
 
 if (args.Length > 1)
 {
@@ -29,10 +32,12 @@ try
     Console.WriteLine("Passed command help layout and usage guidance.");
     await IndexedHistory();
     Console.WriteLine("Passed scoped history, references, and latest messages after append.");
+    await CompactReferenceGolden();
+    Console.WriteLine("Passed the 0.1.87 compact hit reference wire vector.");
     await UnicodeSearch();
     Console.WriteLine("Passed Unicode regex hits and reference round-trips.");
     await ForkHistory();
-    Console.WriteLine("Passed physical fork cutoff and copied subagent provenance.");
+    Console.WriteLine("Passed physical fork cutoff, compressed inherited references, and copied subagent provenance.");
     await LegacyForkRecovery();
     Console.WriteLine("Passed legacy fork recovery and history origin scopes.");
     await DamagedHistory();
@@ -260,6 +265,29 @@ async Task IndexedHistory()
     await ExpectError(thread, ["read", "--ref", legacyTailRef], "invalid_input");
 }
 
+async Task CompactReferenceGolden()
+{
+    const string thread = "00000000-0000-4000-8000-000000000087";
+    const string text = "before wire marker; after";
+    const string header = """{"timestamp":"2026-01-01T00:00:01Z","ordinal":1,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000087"}}""";
+    const string message = """{"timestamp":"2026-01-01T00:00:02Z","ordinal":2,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"before wire marker; after"}]}}""";
+    File.WriteAllText(RolloutPath(sessions, thread), header + "\n" + message + "\n", utf8);
+
+    JsonElement hit = Item(await Query(thread, ["search", "wire marker"]));
+    string canonicalPath = hit.GetProperty("path").GetString()!;
+    // Captured from the packaged 0.1.87 CLI. Only the temp path's 8-byte segment ID is variable.
+    const string capturedRef = "r2_MoDD2KVH67kjZNy8VqdHxSQE9S6SAgAHCw";
+    byte[] wire = Base64Url.DecodeFromChars(capturedRef.AsSpan(3));
+    SHA256.HashData(Encoding.UTF8.GetBytes(canonicalPath.ToLowerInvariant())).AsSpan(0, 8).CopyTo(wire.AsSpan(1, 8));
+    string expectedRef = "r2_" + Base64Url.EncodeToString(wire);
+
+    JsonElement reopened = Item(await Query(thread, ["read", "--ref", expectedRef]));
+    Require(hit.GetProperty("ref").GetString() == expectedRef && reopened.GetProperty("ref").GetString() == expectedRef &&
+        reopened.GetProperty("line").GetInt32() == 2 && reopened.GetProperty("match_start").GetInt32() == 7 &&
+        reopened.GetProperty("match_end").GetInt32() == 18 && reopened.GetProperty("fields")[0].GetProperty("text").GetString() == text,
+        "The 0.1.87 compact hit reference must still reopen the same field and range and be emitted byte-for-byte.");
+}
+
 async Task UnicodeSearch()
 {
     const string glyph = "\U00020bb7";
@@ -297,8 +325,9 @@ async Task ForkHistory()
     string parent = Guid.NewGuid().ToString();
     string child = Guid.NewGuid().ToString();
     string archive = Directory.CreateDirectory(Path.Combine(home, "archived_sessions")).FullName;
+    string parentPath = RolloutPath(archive, parent);
     string parentPrefix = Record(1, "session_meta", new JsonObject { ["id"] = parent }) + Message(2, "before fork");
-    File.WriteAllText(RolloutPath(archive, parent), parentPrefix + Message(3, "parent updated later"), utf8);
+    File.WriteAllText(parentPath, parentPrefix + Message(3, "parent updated later"), utf8);
     File.WriteAllText(RolloutPath(sessions, child), Record(3, "session_meta", new JsonObject
     {
         ["id"] = child,
@@ -334,6 +363,36 @@ async Task ForkHistory()
     Require(Item(copied).GetProperty("forked_from_thread_id").GetString() == parent &&
         Item(copied).GetProperty("timestamp_origin").GetString() == "copied_at",
         "The copied message did not identify its original thread and copied timestamp.");
+
+    string canonicalParentPath = inherited.GetProperty("path").GetString()!;
+    string inheritedRef = inherited.GetProperty("ref").GetString()!;
+    string legacyInheritedRef = LegacyReference.Create(canonicalParentPath, 2, "transcript");
+    JsonElement later = Item(await Query(parent, ["transcript", "--last", "1"]));
+    string laterRef = later.GetProperty("ref").GetString()!;
+    string legacyLaterRef = LegacyReference.Create(canonicalParentPath, 3, "transcript");
+
+    using (var compressor = new Compressor())
+        File.WriteAllBytes(parentPath + ".zst", compressor.Wrap(File.ReadAllBytes(parentPath)).ToArray());
+    File.Delete(parentPath);
+
+    foreach (string reference in new[] { inheritedRef, legacyInheritedRef })
+    {
+        JsonElement reopened = Item(await Query(child, ["read", "--ref", reference]));
+        Require(reopened.GetProperty("ref").GetString() == inheritedRef &&
+            reopened.GetProperty("origin").GetString() == "inherited" &&
+            reopened.GetProperty("thread_id").GetString() == parent &&
+            reopened.GetProperty("path").GetString() == canonicalParentPath + ".zst" &&
+            reopened.GetProperty("fields")[0].GetProperty("text").GetString() == "before fork",
+            "An inherited reference must reopen the same parent message after same-path compression.");
+    }
+    foreach (string reference in new[] { laterRef, legacyLaterRef })
+    {
+        await ExpectError(child, ["read", "--ref", reference], "invalid_input");
+        JsonElement reopened = Item(await Query(parent, ["read", "--ref", reference]));
+        Require(reopened.GetProperty("ref").GetString() == laterRef && reopened.GetProperty("line").GetInt32() == 3 &&
+            reopened.GetProperty("fields")[0].GetProperty("text").GetString() == "parent updated later",
+            "A reference beyond the fork cutoff must remain readable in the compressed parent source.");
+    }
 }
 
 async Task LegacyForkRecovery()
