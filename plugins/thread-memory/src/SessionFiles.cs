@@ -1,7 +1,10 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Parsing;
+using Tomlyn.Serialization;
 using ZstdSharp;
 
 namespace ThreadMemoryHook;
@@ -9,6 +12,7 @@ namespace ThreadMemoryHook;
 internal static class SessionFiles
 {
     private const string StateDatabaseName = "state_5.sqlite";
+    private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static JsonElement ReadHeader(string path)
     {
@@ -187,7 +191,7 @@ internal static class SessionFiles
         TomlTable config;
         try
         {
-            config = ReminderPlan.ReadConfig(home);
+            config = ReadConfig(home);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -209,6 +213,18 @@ internal static class SessionFiles
         return Path.IsPathFullyQualified(environment) ? Path.Combine(environment, StateDatabaseName) : null;
     }
 
+    private static TomlTable ReadConfig(string home)
+    {
+        var config = Utf8.GetString(File.ReadAllBytes(Path.Combine(home, "config.toml")));
+        if (config.StartsWith('\uFEFF'))
+            throw new TomlException("Unexpected byte order mark in Codex configuration.");
+
+        // The untyped deserializer can merge repeated dotted keys unless the document is validated first.
+        SyntaxParser.ParseStrict(config, validate: true);
+        return TomlSerializer.Deserialize(config, ConfigTomlContext.Default.TomlTable)
+            ?? throw new TomlException("Missing Codex configuration.");
+    }
+
     private static string ExpandUser(string path)
     {
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -219,3 +235,7 @@ internal static class SessionFiles
             : path;
     }
 }
+
+[TomlSerializable(typeof(TomlTable))]
+[TomlSourceGenerationOptions(DuplicateKeyHandling = TomlDuplicateKeyHandling.Error)]
+internal partial class ConfigTomlContext : TomlSerializerContext;

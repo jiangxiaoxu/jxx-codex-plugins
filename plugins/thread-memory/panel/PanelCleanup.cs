@@ -8,13 +8,15 @@ namespace ThreadMemoryPanel;
 
 internal static class PanelCleanup
 {
-    private static readonly string[] StateTables =
+    private static readonly string[] NoteTables =
     [
-        "handoffs", "handoff_history", "memory_revisions", "child_compactions", "reminder_claims",
-        "rollout_scan_checkpoints", "hook_diagnostics",
+        "handoffs", "handoff_history", "memory_revisions", "topic_revisions", "topic_fork_initializations",
     ];
-    private static readonly string[] OptionalStateTables =
-        ["reminder_delivery_policies", "reminder_deliveries", "reminder_compactions", "memory_reads"];
+    private static readonly string[] AuxiliaryTables =
+    [
+        "memory_reads", "child_compactions", "reminder_claims", "rollout_scan_checkpoints", "hook_diagnostics",
+        "reminder_delivery_policies", "reminder_deliveries", "reminder_compactions",
+    ];
 
     internal static JsonObject Run(string home, JsonElement args)
     {
@@ -38,7 +40,11 @@ internal static class PanelCleanup
                 {
                     using var index = OpenSearchIndex(home, SqliteOpenMode.ReadOnly);
                     if (index is not null)
-                        candidates.UnionWith(ThreadIds(index, "SELECT DISTINCT owner_thread_id FROM rollout_files"));
+                    {
+                        using var command = index.CreateCommand();
+                        command.CommandText = "SELECT DISTINCT owner_thread_id FROM rollout_files";
+                        candidates.UnionWith(ThreadIds(command));
+                    }
                 }
                 catch (Exception error) when (IsReadFailure(error))
                 {
@@ -48,13 +54,13 @@ internal static class PanelCleanup
 
             int requestedCount = candidates.Count;
             RemoveIndexedThreads(home, candidates);
-            PanelRollout[] rollouts = [];
+            LocalRollout[] rollouts = [];
             if (candidates.Count > 0)
             {
                 candidates.ExceptWith(PanelFiles.SessionIndexThreads(home));
                 if (candidates.Count > 0)
                 {
-                    rollouts = PanelFiles.LocalRollouts(home).ToArray();
+                    rollouts = LocalRollout.Discover(home).ToArray();
                     foreach (var rollout in rollouts)
                     {
                         candidates.Remove(rollout.Owner);
@@ -69,13 +75,13 @@ internal static class PanelCleanup
                 int keptCount = 0;
                 if (candidates.Count > 0)
                 {
-                    var (kept, reason) = PreserveForkSources(store, home, candidates, rollouts);
+                    var kept = ReferencedSources(candidates, rollouts);
                     keptCount = kept.Count;
                     if (keptCount > 0)
                     {
                         candidates.ExceptWith(kept);
                         result["kept_thread_ids"] = IdArray(kept);
-                        result["reason"] = reason;
+                        result["reason"] = "Surviving attached threads or rollout history still reference these threads.";
                     }
                     // Unarchive can insert the index row and move the rollout behind the directory scan.
                     RemoveIndexedThreads(home, candidates);
@@ -85,14 +91,14 @@ internal static class PanelCleanup
                 if (skippedCount > 0)
                     result["skipped_thread_count"] = skippedCount;
 
-                int deleted = DeleteStoredThreads(store, candidates);
+                int deleted = ClearStoredThreads(store, candidates);
                 try
                 {
                     if (candidates.Count > 0)
                     {
                         using var index = OpenSearchIndex(home, SqliteOpenMode.ReadWrite);
                         if (index is not null)
-                            deleted += DeleteThreads(index, ["rollout_files"], "owner_thread_id", candidates);
+                            deleted += DeleteSearchRows(index, candidates);
                     }
                 }
                 catch (Exception error) when (IsReadFailure(error))
@@ -151,116 +157,55 @@ internal static class PanelCleanup
         }
     }
 
-    private static (HashSet<string> Kept, string Reason) PreserveForkSources(HookStore store, string home,
-        HashSet<string> sources, IEnumerable<PanelRollout> rollouts)
+    private static HashSet<string> ReferencedSources(HashSet<string> sources, IEnumerable<LocalRollout> rollouts)
     {
-        var initialized = new HashSet<string>(StringComparer.Ordinal);
-        var noteSources = new HashSet<string>(StringComparer.Ordinal);
-        using (var database = store.OpenRead())
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rollout in rollouts)
         {
-            if (database is not null)
-            {
-                initialized = ThreadIds(database, "SELECT DISTINCT thread_id FROM memory_revisions");
-                noteSources.UnionWith(initialized);
-                noteSources.UnionWith(ThreadIds(database, """
-                    SELECT thread_id FROM handoffs WHERE summary <> '' AND saved_at IS NOT NULL
-                    UNION SELECT thread_id FROM handoff_history WHERE summary <> ''
-                    """));
-                noteSources.IntersectWith(sources);
-            }
-        }
-
-        int uncertain = 0;
-        var protectedNotes = new HashSet<string>(StringComparer.Ordinal);
-        var attachedSources = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in rollouts.GroupBy(rollout => rollout.Owner, StringComparer.Ordinal))
-        {
-            (string? Id, bool Attached)? relation = null;
-            foreach (var rollout in group.OrderBy(rollout => rollout.Owner != rollout.Segment)
-                .ThenBy(rollout => rollout.Path.EndsWith(".zst", StringComparison.Ordinal)))
-            {
-                try
-                {
-                    relation = ReadParent(rollout);
-                    break;
-                }
-                catch (Exception error) when (IsReadFailure(error))
-                {
-                    // A surviving revert may still identify the parent when the original cannot be read.
-                }
-            }
-            if (relation is null)
-            {
-                uncertain++;
-                continue;
-            }
-            if (relation.Value.Id is not string parent || !sources.Contains(parent))
-                continue;
-            if (relation.Value.Attached)
-            {
-                attachedSources.Add(parent);
-                continue;
-            }
-            if (!noteSources.Contains(parent) || initialized.Contains(group.Key))
-                continue;
+            JsonElement header;
             try
             {
-                if (ThreadMemory.ReadForCli(store, home, group.Key, SessionFiles.ReadHeader) is null)
-                    protectedNotes.Add(parent);
+                header = rollout.ReadHeader();
             }
-            catch (Exception error) when (IsReadFailure(error) || error is ThreadMemory.InheritanceUnavailable
-                or ThreadMemory.InvalidNoteRollout)
+            catch (Exception error) when (IsReadFailure(error))
             {
-                protectedNotes.Add(parent);
+                // Only a verified header can establish an attachment or external history dependency.
+                continue;
             }
-        }
 
-        var reasons = new List<string>();
-        if (uncertain > 0 && noteSources.Count > 0)
-        {
-            protectedNotes.UnionWith(noteSources);
-            reasons.Add($"Cannot verify fork lineage for {uncertain} local thread(s).");
+            if (SessionFiles.Property(header, "attached_thread").ValueKind == JsonValueKind.True)
+                Protect(SessionFiles.String(header, "forked_from_id"));
+            var historyBase = SessionFiles.Property(header, "history_base");
+            Protect(SessionFiles.String(historyBase, "thread_id"));
+            if (referenced.Count == sources.Count)
+                break;
         }
-        else if (protectedNotes.Count > 0)
-        {
-            reasons.Add($"Could not preserve the fork-time note for {protectedNotes.Count} source thread(s).");
-        }
-        if (attachedSources.Count > 0)
-            reasons.Add($"Surviving attached threads still reference {attachedSources.Count} source thread(s).");
-        protectedNotes.UnionWith(attachedSources);
-        return (protectedNotes, string.Join(' ', reasons));
-    }
+        return referenced;
 
-    private static (string? Id, bool Attached) ReadParent(PanelRollout rollout)
-    {
-        var header = PanelFiles.ReadHeader(rollout);
-        var forkedFrom = SessionFiles.Property(header, "forked_from_id");
-        bool attached = SessionFiles.Property(header, "attached_thread").ValueKind == JsonValueKind.True;
-        if (forkedFrom.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
+        void Protect(string? id)
         {
-            string parent = PanelFiles.ThreadId(forkedFrom);
-            return !attached && ThreadMemory.IsSubagent(header) ? (null, false) : (parent, attached);
+            if (!Guid.TryParseExact(id, "D", out var uuid))
+                return;
+            string target = uuid.ToString("D");
+            if (sources.Contains(target))
+                referenced.Add(target);
         }
-
-        var historyBase = SessionFiles.Property(header, "history_base");
-        if (attached || (historyBase.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) &&
-            PanelFiles.ThreadId(SessionFiles.Property(historyBase, "thread_id")) != rollout.Owner))
-            throw new InvalidDataException("A rollout has an unverified fork parent.");
-        return (null, false);
     }
 
     private static HashSet<string> StoredThreads(HookStore store)
     {
         using var database = store.OpenRead();
-        return database is null ? new(StringComparer.Ordinal) : ThreadIds(database,
-            string.Join(" UNION ", ExistingStateTables(database).Select(table => $"SELECT thread_id FROM {table}")));
+        if (database is null)
+            return new(StringComparer.Ordinal);
+        using var command = database.CreateCommand();
+        command.CommandText = string.Join(" UNION ", NoteTables.Concat(ExistingAuxiliaryTables(database))
+            .Select(table => $"SELECT thread_id FROM {table}"));
+        return ThreadIds(command);
     }
 
-    private static HashSet<string> ThreadIds(SqliteConnection database, string query)
+    private static HashSet<string> ThreadIds(SqliteCommand command)
     {
         var identifiers = new HashSet<string>(StringComparer.Ordinal);
-        using var command = database.CreateCommand();
-        command.CommandText = query;
         using var rows = command.ExecuteReader();
         while (rows.Read())
         {
@@ -271,7 +216,7 @@ internal static class PanelCleanup
         return identifiers;
     }
 
-    private static string[] ExistingStateTables(SqliteConnection database, SqliteTransaction? transaction = null)
+    private static string[] ExistingAuxiliaryTables(SqliteConnection database, SqliteTransaction? transaction = null)
     {
         using var command = database.CreateCommand();
         command.Transaction = transaction;
@@ -280,35 +225,50 @@ internal static class PanelCleanup
         var tables = new HashSet<string>(StringComparer.Ordinal);
         while (rows.Read())
             tables.Add(rows.GetString(0));
-        return [.. StateTables, .. OptionalStateTables.Where(tables.Contains)];
+        return AuxiliaryTables.Where(tables.Contains).ToArray();
     }
 
-    private static int DeleteStoredThreads(HookStore store, HashSet<string> candidates)
+    private static int ClearStoredThreads(HookStore store, HashSet<string> candidates)
     {
         if (candidates.Count == 0)
             return 0;
-        using var database = store.OpenExisting(SqliteOpenMode.ReadWrite);
-        return database is null ? 0 : DeleteThreads(database, null, "thread_id", candidates);
+        using var database = store.OpenWrite();
+        using var transaction = database.BeginTransaction(deferred: false);
+        string[] auxiliary = ExistingAuxiliaryTables(database, transaction);
+        using var command = database.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO cleared_threads (thread_id) VALUES ($thread)
+            ON CONFLICT(thread_id) DO NOTHING;
+            """;
+        foreach (string table in NoteTables.Concat(auxiliary))
+            command.CommandText += $"\nDELETE FROM {table} WHERE thread_id = $thread;";
+
+        int removed = ExecuteForThreads(command, candidates);
+        transaction.Commit();
+        return removed;
     }
 
-    private static int DeleteThreads(SqliteConnection database, IEnumerable<string>? tables,
-        string column, HashSet<string> candidates)
+    private static int DeleteSearchRows(SqliteConnection database, HashSet<string> candidates)
     {
         using var transaction = database.BeginTransaction(deferred: false);
         using var command = database.CreateCommand();
         command.Transaction = transaction;
+        command.CommandText = "DELETE FROM rollout_files WHERE owner_thread_id = $thread";
+        int removed = ExecuteForThreads(command, candidates);
+        transaction.Commit();
+        return removed;
+    }
+
+    private static int ExecuteForThreads(SqliteCommand command, HashSet<string> candidates)
+    {
         var identifier = command.Parameters.Add("$thread", SqliteType.Text);
         int removed = 0;
-        foreach (string table in tables ?? ExistingStateTables(database, transaction))
+        foreach (string thread in candidates)
         {
-            command.CommandText = $"DELETE FROM {table} WHERE {column} = $thread";
-            foreach (string thread in candidates)
-            {
-                identifier.Value = thread;
-                removed += command.ExecuteNonQuery();
-            }
+            identifier.Value = thread;
+            removed += command.ExecuteNonQuery();
         }
-        transaction.Commit();
         return removed;
     }
 
@@ -330,6 +290,11 @@ internal static class PanelCleanup
             command.CommandText = "PRAGMA user_version";
             if (!Equals(command.ExecuteScalar(), 1L))
                 throw new InvalidDataException("Unsupported rollout index schema.");
+            if (mode == SqliteOpenMode.ReadWrite)
+            {
+                command.CommandText = "PRAGMA secure_delete = ON";
+                command.ExecuteNonQuery();
+            }
             return database;
         }
         catch

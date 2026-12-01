@@ -32,41 +32,15 @@ internal static class ThreadMemory
         SELECT summary, saved_at FROM timed
         """;
 
-    internal static string NoteStatus(HookStore store, string home, string threadId)
-    {
-        try
-        {
-            if (!Guid.TryParse(threadId, out Guid uuid))
-                return "invalid_data";
-            var note = Initialize(store, home, uuid.ToString("D"), []);
-            return !string.IsNullOrEmpty(note?.Summary) ? "available" : "missing";
-        }
-        catch (InheritanceUnavailable)
-        {
-            return "inheritance_unavailable";
-        }
-        catch (Exception error) when (error is InvalidNoteRollout or InvalidDataException or ArgumentException
-            or JsonException or InvalidOperationException)
-        {
-            return "invalid_data";
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return "io_error";
-        }
-        catch (SqliteException)
-        {
-            return "sqlite_error";
-        }
-    }
-
     internal static Note? ReadForCli(HookStore store, string home, string threadId,
-        Func<string, JsonElement> readHeader) => Initialize(store, home, threadId, [], readHeader);
+        Func<string, JsonElement> readHeader, bool requireTopics = false, bool prepareForWrite = false)
+        => Initialize(store, home, threadId, [], readHeader, requireTopics, prepareForWrite);
 
     internal static Note? SaveForCli(HookStore store, string threadId, string summary, long expectedRevision)
     {
         using var connection = store.OpenWrite();
         using var transaction = connection.BeginTransaction(deferred: false);
+        EnsureActive(connection, threadId, transaction);
         var current = ReadNote(connection, threadId, transaction: transaction);
         if ((current?.Revision ?? 0) != expectedRevision)
             return null;
@@ -81,7 +55,7 @@ internal static class ThreadMemory
 
         // Sample the time after acquiring the write transaction so a blocked edit
         // cannot appear in an earlier fork's snapshot.
-        long updatedUs = (DateTimeOffset.UtcNow.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10;
+        long updatedUs = HookStore.NowMicroseconds();
         long effectiveUs = Math.Max(updatedUs, current?.EffectiveUs ?? updatedUs);
         AppendRevision(insert, summary, updatedUs, effectiveUs);
 
@@ -91,12 +65,19 @@ internal static class ThreadMemory
     }
 
     private static Note? Initialize(HookStore store, string home, string threadId, HashSet<string> visiting,
-        Func<string, JsonElement>? readHeader = null)
+        Func<string, JsonElement>? readHeader, bool requireTopics, bool prepareForWrite = false, bool forInheritance = false)
     {
         using (var connection = store.OpenRead())
         {
-            if (connection is not null && ReadNote(connection, threadId) is { } own)
-                return own;
+            if (connection is not null)
+            {
+                using var transaction = connection.BeginTransaction(deferred: true);
+                if (IsCleared(connection, threadId, transaction))
+                    return forInheritance ? null : throw ClearedThread(threadId);
+                var own = ReadNote(connection, threadId, transaction: transaction);
+                if ((!requireTopics && own is not null) || TopicNotes.IsInitialized(connection, threadId, transaction))
+                    return own;
+            }
         }
 
         string? original = SessionFiles.FindRollout(home, threadId);
@@ -109,32 +90,38 @@ internal static class ThreadMemory
         if (SessionFiles.String(header, "id") != threadId)
             throw new ArgumentException($"Rollout header does not identify thread {threadId}.");
 
-        string? parent = SessionFiles.String(header, "forked_from_id");
-        if (parent is null || IsSubagent(header))
+        var parent = SessionFiles.Property(header, "forked_from_id");
+        var historyBase = SessionFiles.Property(header, "history_base");
+        bool attached = SessionFiles.Property(header, "attached_thread").ValueKind == JsonValueKind.True;
+        bool ownHistory = historyBase.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+            || SessionFiles.String(historyBase, "thread_id") == threadId;
+        bool root = (parent.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) && !attached && ownHistory;
+        if (root || IsSubagent(header))
         {
-            using (var connection = store.OpenRead())
+            if (!prepareForWrite)
             {
-                if (connection is null)
+                using var connection = store.OpenRead();
+                if (connection is null || (ReadNote(connection, threadId) is null && ReadLegacy(connection, threadId) is null))
                     return null;
-                if (ReadLegacy(connection, threadId) is null)
-                    return ReadNote(connection, threadId);
             }
-            return InitializeRevisions(store, threadId);
+            return InitializeRevisions(store, threadId, forInheritance: forInheritance);
         }
 
+        string parentThreadId;
         long forkUs;
-        Note? inherited;
+        bool copyTopics = !attached;
         try
         {
             if (original is null)
                 throw new InvalidDataException($"Original rollout required for fork creation time of {threadId}.");
-            if (!Guid.TryParse(parent, out Guid parentId))
+            if (parent.ValueKind != JsonValueKind.String || !Guid.TryParse(parent.GetString(), out Guid parentId))
                 throw new InvalidDataException($"Invalid fork parent for {threadId}.");
             forkUs = TimestampUs(SessionFiles.String(header, "timestamp"));
+            parentThreadId = parentId.ToString("D");
             visiting.Add(threadId);
             try
             {
-                inherited = NoteAt(store, home, parentId.ToString("D"), forkUs, visiting, readHeader);
+                PrepareParent(store, home, parentThreadId, forkUs, visiting, readHeader, copyTopics);
             }
             finally
             {
@@ -146,8 +133,7 @@ internal static class ThreadMemory
         {
             throw new InheritanceUnavailable(error);
         }
-        var baseline = inherited is { Summary: not null } ? inherited : new Note(null, forkUs);
-        return InitializeRevisions(store, threadId, baseline, forkUs);
+        return InitializeRevisions(store, threadId, parentThreadId, forkUs, copyTopics, forInheritance);
 
         JsonElement ReadIndexHeader(string filename)
         {
@@ -162,8 +148,8 @@ internal static class ThreadMemory
         }
     }
 
-    private static Note? NoteAt(HookStore store, string home, string threadId, long cutoffUs, HashSet<string> visiting,
-        Func<string, JsonElement>? readHeader)
+    private static void PrepareParent(HookStore store, string home, string threadId, long cutoffUs, HashSet<string> visiting,
+        Func<string, JsonElement>? readHeader, bool requireTopics)
     {
         if (visiting.Contains(threadId))
             throw new InvalidDataException($"Cycle in rollout fork ancestry at {threadId}.");
@@ -172,16 +158,34 @@ internal static class ThreadMemory
         {
             if (connection is not null)
             {
-                if (ReadNote(connection, threadId, cutoffUs) is { } note)
-                    return note;
-                if (ReadLegacy(connection, threadId, cutoffUs) is { } fallback)
-                    return fallback;
+                using var transaction = connection.BeginTransaction(deferred: true);
+                if (IsCleared(connection, threadId, transaction)
+                    || TopicNotes.IsInitialized(connection, threadId, transaction)
+                    || (!requireTopics && ReadNote(connection, threadId, transaction: transaction) is not null)
+                    || ReadLegacy(connection, threadId, cutoffUs, transaction) is not null)
+                    return;
             }
         }
-        Initialize(store, home, threadId, visiting, readHeader);
-        using var initialized = store.OpenRead();
-        return initialized is null ? null : ReadNote(initialized, threadId, cutoffUs);
+        Initialize(store, home, threadId, visiting, readHeader, requireTopics, forInheritance: true);
     }
+
+    internal static void EnsureActive(SqliteConnection connection, string threadId, SqliteTransaction transaction)
+    {
+        if (IsCleared(connection, threadId, transaction))
+            throw ClearedThread(threadId);
+    }
+
+    private static bool IsCleared(SqliteConnection connection, string threadId, SqliteTransaction transaction)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT 1 FROM cleared_threads WHERE thread_id = $id";
+        command.Parameters.AddWithValue("$id", threadId);
+        return command.ExecuteScalar() is not null;
+    }
+
+    private static FileNotFoundException ClearedThread(string threadId) =>
+        new($"The stored notes for {threadId} were cleared.");
 
     internal static bool IsSubagent(JsonElement header)
     {
@@ -211,20 +215,36 @@ internal static class ThreadMemory
         };
     }
 
-    private static Note? InitializeRevisions(HookStore store, string threadId, Note? baseline = null, long? forkUs = null)
+    private static Note? InitializeRevisions(HookStore store, string threadId, string? parent = null, long? forkUs = null,
+        bool copyTopics = false, bool forInheritance = false)
     {
         using var connection = store.OpenWrite();
         using var transaction = connection.BeginTransaction(deferred: false);
-        if (ReadNote(connection, threadId, transaction: transaction) is { } existing)
+        if (IsCleared(connection, threadId, transaction))
+            return forInheritance ? null : throw ClearedThread(threadId);
+        var existing = ReadNote(connection, threadId, transaction: transaction);
+        if (TopicNotes.IsInitialized(connection, threadId, transaction))
         {
             transaction.Commit();
             return existing;
         }
 
-        using var insert = CreateRevisionInsert(connection, transaction, threadId);
-        if (baseline is not null && forkUs is long birth)
-            AppendRevision(insert, baseline.Summary, baseline.UpdatedUs, birth);
-        CopyLegacyRevisions(connection, transaction, insert, threadId, forkUs);
+        if (existing is null)
+        {
+            using var insert = CreateRevisionInsert(connection, transaction, threadId);
+            if (parent is not null && forkUs is long birth)
+            {
+                var baseline = ReadNote(connection, parent, birth, transaction)
+                    ?? ReadLegacy(connection, parent, birth, transaction);
+                AppendRevision(insert, baseline?.Summary, baseline is { Summary: not null } ? baseline.UpdatedUs : birth, birth);
+            }
+            CopyLegacyRevisions(connection, transaction, insert, threadId, forkUs);
+        }
+
+        // A previous fallback main write does not replace the fork's topic snapshot.
+        if (copyTopics && parent is not null && forkUs is long cutoff)
+            TopicNotes.CopySnapshot(connection, transaction, parent, threadId, cutoff);
+        TopicNotes.MarkInitialized(connection, transaction, threadId);
 
         var current = ReadNote(connection, threadId, transaction: transaction);
         transaction.Commit();
@@ -291,9 +311,11 @@ internal static class ThreadMemory
             row.GetInt64(2), row.GetInt64(3)) : null;
     }
 
-    private static Note? ReadLegacy(SqliteConnection connection, string threadId, long? cutoffUs = null)
+    private static Note? ReadLegacy(SqliteConnection connection, string threadId, long? cutoffUs = null,
+        SqliteTransaction? transaction = null)
     {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = LegacyRevisions + """
 
             WHERE NOT EXISTS (SELECT 1 FROM memory_revisions WHERE thread_id = $id)

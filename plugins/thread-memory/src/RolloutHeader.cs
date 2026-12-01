@@ -1,19 +1,16 @@
 using System.Buffers;
-using System.Text;
 using System.Text.Json;
 
 namespace ThreadMemoryHook;
 
-internal sealed class RolloutHeader(byte[] bytes, int length, JsonDocument document) : IDisposable
+internal sealed class RolloutHeader(byte[] bytes, JsonDocument document) : IDisposable
 {
+    internal const int MaxRecordBytes = 32 * 1024 * 1024;
+    internal const int MaxReadBytes = MaxRecordBytes + 3; // CRLF and one extra byte to detect overflow.
+    internal const int MaxDepth = 1_000;
     private const int ReadBytes = 4096;
-    private const int MaximumBytes = 4 * 1024 * 1024;
 
-    public int Length { get; } = length;
     public JsonElement Payload => document.RootElement.GetProperty("payload"u8);
-
-    public string Segment(string name) => Convert.ToHexStringLower(Blake2s.Hash(
-        Encoding.UTF8.GetBytes(name + '\0'), bytes.AsSpan(0, Length), 12));
 
     public void Dispose()
     {
@@ -21,32 +18,33 @@ internal sealed class RolloutHeader(byte[] bytes, int length, JsonDocument docum
         ArrayPool<byte>.Shared.Return(bytes);
     }
 
-    public static RolloutHeader? Read(Stream source, bool requireTerminator = false)
+    public static RolloutHeader? Read(Stream source)
     {
         byte[]? buffer = ArrayPool<byte>.Shared.Rent(ReadBytes);
         try
         {
             var count = 0;
-            while (count <= MaximumBytes)
+            while (count < MaxReadBytes)
             {
                 if (count == buffer.Length)
                 {
-                    var grown = ArrayPool<byte>.Shared.Rent(Math.Min(buffer.Length * 2, MaximumBytes + 1));
+                    var grown = ArrayPool<byte>.Shared.Rent(Math.Min(buffer.Length * 2, MaxReadBytes));
                     buffer.AsSpan(0, count).CopyTo(grown);
                     ArrayPool<byte>.Shared.Return(buffer);
                     buffer = grown;
                 }
-                var read = source.Read(buffer.AsSpan(count, Math.Min(buffer.Length - count, MaximumBytes + 1 - count)));
+                var read = source.Read(buffer.AsSpan(count, Math.Min(buffer.Length - count, MaxReadBytes - count)));
                 var newline = buffer.AsSpan(count, read).IndexOf((byte)'\n');
                 if (newline >= 0 || read == 0)
                 {
-                    if (newline < 0 && requireTerminator)
-                        return null;
                     var length = count + (newline < 0 ? 0 : newline + 1);
-                    var row = Parse(buffer.AsMemory(0, length));
+                    var raw = buffer.AsMemory(0, length);
+                    if (ExceedsRecordLimit(raw.Span))
+                        return null;
+                    var row = Parse(raw);
                     if (row is null)
                         return null;
-                    var header = new RolloutHeader(buffer, length, row);
+                    var header = new RolloutHeader(buffer, row);
                     buffer = null; // The document retains the pooled bytes until disposed.
                     return header;
                 }
@@ -61,6 +59,12 @@ internal sealed class RolloutHeader(byte[] bytes, int length, JsonDocument docum
         }
     }
 
+    internal static bool ExceedsRecordLimit(ReadOnlySpan<byte> raw)
+    {
+        int terminator = raw.EndsWith("\r\n"u8) ? 2 : raw.EndsWith("\n"u8) ? 1 : 0;
+        return raw.Length - terminator > MaxRecordBytes;
+    }
+
     private static JsonDocument? Parse(ReadOnlyMemory<byte> raw)
     {
         if (raw.Span.StartsWith("\uFEFF"u8))
@@ -68,7 +72,7 @@ internal sealed class RolloutHeader(byte[] bytes, int length, JsonDocument docum
         JsonDocument? document = null;
         try
         {
-            document = JsonDocument.Parse(raw, new JsonDocumentOptions { MaxDepth = 128 });
+            document = JsonDocument.Parse(raw, new JsonDocumentOptions { MaxDepth = MaxDepth });
             var envelope = document.RootElement;
             var type = Property(envelope, "type"u8);
             var payload = Property(envelope, "payload"u8);

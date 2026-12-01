@@ -1,5 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <AssemblyName>Thread-Memory-Hook</AssemblyName>
-  </PropertyGroup>
-</Project>

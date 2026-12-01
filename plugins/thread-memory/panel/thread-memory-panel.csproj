@@ -3,7 +3,7 @@
     <AssemblyName>Thread-Memory-Panel</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../src/*.cs" Exclude="../src/Program.cs;../src/HookInstructions.cs" />
+    <Compile Include="../src/*.cs" />
     <PackageReference Include="Markdig" Version="1.6.0" />
   </ItemGroup>
 </Project>

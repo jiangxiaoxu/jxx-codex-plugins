@@ -11,10 +11,11 @@ internal static class Program
 {
     private const string ResourceUri = "ui://thread-memory/notes";
     private static readonly string PluginDirectory = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
-    private static readonly string Assets = Path.Combine(PluginDirectory, "skills", "thread-memory", "assets");
+    private static readonly string Assets = Path.Combine(PluginDirectory, "panel", "assets");
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly JsonElement EmptyObject = JsonElement.Parse("{}"u8);
     private static readonly JsonObject ThreadId = new() { ["type"] = "string", ["format"] = "uuid" };
+    private static readonly JsonObject NoteId = new() { ["type"] = "string" };
 
     private static readonly Tool[] Tools =
     [
@@ -39,10 +40,15 @@ internal static class Program
                 ["thread_id"] = ThreadId.DeepClone(),
                 ["include_inherited"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             }), ["thread_id"]),
-        new("handoff_read", "Read current thread note", "Read the thread's current saved note.",
-            new() { ["thread_id"] = ThreadId.DeepClone(), ["from_fork"] = ThreadId.DeepClone() }, ["thread_id"]),
+        new("handoff_topics", "List topic notes", "List the selected thread's topic note IDs and descriptions.",
+            new() { ["thread_id"] = ThreadId.DeepClone() }, ["thread_id"]),
+        new("handoff_read", "Read current thread note", "Read the main note, a topic note, or an inherited subagent snapshot.",
+            new()
+            {
+                ["thread_id"] = ThreadId.DeepClone(), ["from_fork"] = ThreadId.DeepClone(), ["note_id"] = NoteId.DeepClone(),
+            }, ["thread_id"]),
         new("handoff_cleanup", "Clean up deleted thread data",
-            "Preview deleted local threads and remove their saved notes and indexes on confirmation.",
+            "Preview deleted local threads and permanently clear their notes, revisions, and search entries on confirmation.",
             new() { ["thread_ids"] = new JsonObject { ["type"] = "array", ["items"] = ThreadId } }, []),
     ];
 
@@ -272,11 +278,28 @@ internal static class Program
             {
                 "handoff_list" => PanelThreads.List(home, args),
                 "handoff_children" => PanelThreads.ListChildren(home, args),
+                "handoff_topics" => PanelNotes.ListTopics(home, args),
                 "handoff_read" => PanelThreads.Read(home, args),
                 "handoff_cleanup" => PanelCleanup.Run(home, args),
                 _ => new JsonObject(),
             };
             return new JsonObject { ["content"] = new JsonArray(), ["structuredContent"] = result };
+        }
+        catch (TopicNotes.TopicException error)
+        {
+            return ToolError(error.Message, error.Code);
+        }
+        catch (ThreadMemory.InheritanceUnavailable error)
+        {
+            return ToolError(error.Message, "inheritance_unavailable");
+        }
+        catch (ThreadMemory.InvalidNoteRollout error)
+        {
+            return ToolError(error.Message, "invalid_rollout");
+        }
+        catch (FileNotFoundException)
+        {
+            return ToolError("A verified local rollout is required to access this note.", "rollout_unavailable");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SqliteException or JsonException
                                       or DecoderFallbackException)
@@ -289,11 +312,16 @@ internal static class Program
         }
     }
 
-    private static JsonObject ToolError(string message) => new()
+    private static JsonObject ToolError(string message, string code = "panel_error")
     {
-        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = MediaText.OmitDataUrls(message) }),
-        ["isError"] = true,
-    };
+        string text = MediaText.OmitDataUrls(message);
+        return new JsonObject
+        {
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }),
+            ["structuredContent"] = new JsonObject { ["code"] = code, ["message"] = text },
+            ["isError"] = true,
+        };
+    }
 
     private static string? String(JsonElement value, string name) =>
         value.TryGetProperty(name, out var item) && item.ValueKind == JsonValueKind.String ? item.GetString() : null;

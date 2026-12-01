@@ -87,9 +87,10 @@ static async Task VerifyUi(DevTools browser)
     await browser.WaitFor("typeof el === 'function' && el('retry-connection')?.hidden === false && el('refresh').disabled",
         "A failed initialization should offer a connection retry.");
     await browser.Evaluate("el('retry-connection').click(); el('retry-connection').click()");
-    await browser.WaitFor("el('retry-connection').hidden && !el('refresh').disabled && el('threads').querySelectorAll('button').length === 2",
+    await browser.WaitFor("el('retry-connection').hidden && el('refresh').getAttribute('aria-disabled') === 'false' && fixture.lists.length === 1",
         "A single retry should load the thread directory.");
     await browser.Check("fixture.initializations === 2", "Retry should issue one additional MCP initialization.");
+    await VerifyFreshNoteStore(browser);
 
     await browser.Evaluate("el('archive-status').value = 'active'; el('archive-status').dispatchEvent(new Event('change'))");
     await browser.WaitFor("fixture.lists.at(-1)?.archive_status === 'active' && el('threads').getAttribute('aria-busy') === 'false'",
@@ -130,6 +131,7 @@ static async Task VerifyUi(DevTools browser)
         el('copy-summary').click();
         """);
     await browser.WaitFor("fixture.copiedNote === formattedNote", "Copy should preserve the original Markdown.");
+    await VerifyTopicNotes(browser);
     await browser.Evaluate("fixture.rows[0].archived = true; el('refresh').click()");
     await browser.WaitFor("el('threads').querySelectorAll('button').length === 1 && el('reader-body').hidden",
         "Refresh should clear a selection that has just left the active filter.");
@@ -140,6 +142,119 @@ static async Task VerifyUi(DevTools browser)
     await VerifySelectionOnRefresh(browser);
     await VerifyInheritance(browser);
     await VerifyCleanup(browser);
+}
+
+static async Task VerifyFreshNoteStore(DevTools browser)
+{
+    await browser.Check("fixture.storeMissing && !el('threads').querySelector('button') && !visible('status')",
+        "An empty directory on first use should load without a storage warning.");
+    await browser.Evaluate("el('search').value = freshId; el('search').dispatchEvent(new Event('input'))");
+    await browser.WaitFor("el('threads').querySelector('button')?.dataset.thread === freshId",
+        "A verified empty main thread should be discoverable by UUID before the note store exists.");
+    await browser.Evaluate("el('threads').querySelector('button').click()");
+    await browser.WaitFor("visible('note-directory') && el('detail-status').textContent.includes('no saved note') && el('refresh').getAttribute('aria-disabled') === 'false'",
+        "A verified empty main thread should be ready before the note store exists.");
+    await browser.Evaluate("fixture.beforeEmptyRefresh = fixture.lists.length; el('refresh').click()");
+    await browser.WaitFor("fixture.lists.length > fixture.beforeEmptyRefresh && el('refresh').getAttribute('aria-disabled') === 'false'",
+        "Refreshing a verified empty main thread should complete while the store is absent.");
+    await browser.Check("""
+        fixture.storeMissing && fixture.lists.at(-1).selected_thread_id === freshId &&
+        el('threads').querySelector('button')?.dataset.thread === freshId &&
+        el('detail-status').textContent.includes('no saved note') && el('topic-status').textContent === 'No topic notes yet.' &&
+        !visible('status') && !visible('subagent-status')
+        """, "Known empty directories and the selected main note should refresh without storage warnings.");
+    await browser.Evaluate("fixture.storeMissing = false; el('search').value = ''; el('search').dispatchEvent(new Event('input'))");
+    await browser.WaitFor("el('threads').querySelectorAll('button').length === 2 && el('refresh').getAttribute('aria-disabled') === 'false'",
+        "Clearing the exact UUID search should restore the test directory.");
+}
+
+static async Task VerifyTopicNotes(DevTools browser)
+{
+    await browser.WaitFor("topicRows().length === 2 && el('refresh').getAttribute('aria-disabled') === 'false'",
+        "Selecting the thread should list both topic notes under the main note.");
+    await browser.Check("""
+        rootPinned() && el('root-note').getBoundingClientRect().bottom <= topicRows()[0].getBoundingClientRect().top &&
+        topicRows()[0].textContent.includes('runtime') && topicRows()[0].textContent.includes('ComfyUI VRAM release')
+        """, "The topic group shows each ID and description below the pinned main note.");
+    await browser.Evaluate("setTopicSearch('named')");
+    await browser.Check("topicRows().length === 1 && topicRows()[0].dataset.note === 'output'", "Topic search should match descriptions.");
+    await browser.Evaluate("setTopicSearch('runtime')");
+    await browser.Check("topicRows().length === 1 && topicRows()[0].dataset.note === 'runtime'", "Topic search should match IDs.");
+    await browser.Evaluate("setTopicSearch(''); fixture.delayTopic = 'runtime'; topicButton('runtime').click()");
+    await browser.WaitFor("fixture.topicReply", "The first topic read should be pending.");
+    await browser.Evaluate("topicButton('output').click()");
+    await browser.WaitFor("el('note').textContent === 'Output note text' && el('note-description').textContent === 'Named subdirectories'",
+        "The second topic should display its own body and description.");
+    await browser.Evaluate("fixture.barrierReached = false; fixture.topicReply(); postBarrier()");
+    await browser.WaitFor("fixture.barrierReached", "The iframe should process the held topic response.");
+    await browser.Check("""
+        el('detail-heading').textContent === 'output' && el('note').textContent === 'Output note text' &&
+        topicButton('output').getAttribute('aria-current') === 'true' && el('root-note').getAttribute('aria-current') === 'false'
+        """, "A late read in the same thread should leave the current topic active.");
+    await browser.Command("Emulation.setDeviceMetricsOverride", new { width = 410, height = 450, deviceScaleFactor = 1, mobile = false });
+    await browser.WaitFor("visible('back-to-threads') && visible('note-directory') && visible('reader') && topicRows().length === 2",
+        "A narrow panel should keep both topic rows with the reader.");
+    await browser.Check("frame.contentDocument.documentElement.scrollWidth <= frame.contentWindow.innerWidth",
+        "The topic directory and reader should fit the narrow panel width.");
+    await browser.Command("Emulation.setDeviceMetricsOverride", new { width = 1200, height = 800, deviceScaleFactor = 1, mobile = false });
+    await browser.Check("""
+        Array.from(el('reader-header').querySelectorAll('.reader-actions button'), button => button.id).join() ===
+          'copy-summary,show-thread-id' && el('note-source').readOnly && !el('note').isContentEditable
+        """, "The topic reader should offer copying and thread identity without editing controls.");
+    await browser.Evaluate("""
+        fixture.topics.get(firstId).set('output', {description:'Output naming', body:'Updated output text'});
+        el('refresh').click();
+        """);
+    await browser.WaitFor("""
+        el('detail-heading').textContent === 'output' && el('note').textContent === 'Updated output text' &&
+        topicButton('output').getAttribute('aria-current') === 'true' &&
+        topicButton('output').textContent.includes('Output naming') && el('refresh').getAttribute('aria-disabled') === 'false'
+        """, "Refresh should display external changes in the reader and directory while keeping the selected topic.");
+    await browser.Evaluate("fixture.noteStoreAvailable = false; el('refresh').click()");
+    await browser.WaitFor("visible('status') && el('refresh').getAttribute('aria-disabled') === 'false'", "Loss of a loaded note store should report a refresh warning.");
+    await browser.Check("""
+        topicRows().length === 2 && topicButton('output').getAttribute('aria-current') === 'true' &&
+        el('note').textContent === 'Updated output text' && el('detail-status').textContent.includes('Showing the last loaded note')
+        """, "An unavailable store should preserve the selected topic and the loaded directory.");
+    await browser.Evaluate("fixture.noteStoreAvailable = true; el('refresh').click()");
+    await browser.WaitFor("!visible('status') && !visible('note-feedback') && el('refresh').getAttribute('aria-disabled') === 'false'",
+        "Recovery should reload the selected topic and clear the warnings.");
+    await browser.Evaluate("el('copy-summary').click()");
+    await browser.WaitFor("fixture.copiedNote === topicResponse('output', fixture.topics.get(firstId).get('output')).markdown",
+        "Copying a topic should include its stored description header.");
+    await browser.Evaluate("el('root-note').click()");
+    await browser.WaitFor("el('detail-heading').textContent === '/root' && el('note').textContent.includes('Example saved note')",
+        "The main note should remain accessible after browsing topics.");
+    await browser.Evaluate("el('search').value = emptyId; el('search').dispatchEvent(new Event('input'))");
+    await browser.WaitFor("el('threads').querySelector('button')?.dataset.thread === emptyId", "A full UUID should find a thread without any notes.");
+    await browser.Evaluate("el('threads').querySelector('button').click()");
+    await browser.WaitFor("""
+        el('topic-status').textContent === 'No topic notes yet.' && el('detail-status').textContent.includes('no saved note') &&
+        el('refresh').getAttribute('aria-disabled') === 'false'
+        """, "An empty thread should show an empty main note and topic directory.");
+    await browser.Evaluate("""
+        fixture.topics.set(emptyId, new Map([['setup', {description:'Local setup', body:''}]]));
+        el('refresh').click();
+        """);
+    await browser.WaitFor("topicButton('setup') && el('refresh').getAttribute('aria-disabled') === 'false'",
+        "Refresh should discover a topic created outside the panel.");
+    await browser.Evaluate("topicButton('setup').focus(); topicButton('setup').click()");
+    await browser.WaitFor("""
+        el('note-description').textContent === 'Local setup' && el('note').textContent === '' &&
+        el('detail-status').textContent.includes('no Markdown body') &&
+        topicButton('setup')?.getAttribute('aria-current') === 'true' && el('refresh').getAttribute('aria-disabled') === 'false'
+        """, "A description-only topic should display its description and an empty Markdown body.");
+    await browser.Evaluate("fixture.topics.delete(emptyId); el('refresh').click()");
+    await browser.WaitFor("""
+        topicRows().length === 0 && el('detail-heading').textContent === '/root' &&
+        frame.contentDocument.activeElement === el('root-note') &&
+        el('detail-status').textContent.includes('no saved note') && el('refresh').getAttribute('aria-disabled') === 'false'
+        """, "Refresh should select and focus the main note when the focused topic was archived outside the panel.");
+    await browser.Evaluate("el('search').value = ''; el('search').dispatchEvent(new Event('input'))");
+    await browser.WaitFor("el('threads').querySelector('button')?.dataset.thread === firstId", "Clearing the UUID search should restore the directory.");
+    await browser.Evaluate("el('threads').querySelector('button').click()");
+    await browser.WaitFor("el('note').textContent.includes('Example saved note') && topicRows().length === 2",
+        "The other thread should retain its main note and both topics.");
 }
 
 static async Task VerifyNavigationLayout(DevTools browser)
@@ -429,12 +544,12 @@ static async Task VerifyCleanup(DevTools browser)
     await browser.Evaluate("""
         fixture.rows.splice(1, 1);
         fixture.deletion.finish({status:'ok', thread_ids:[fixture.secondId], deleted:1,
-          kept_thread_ids:[fixture.cleanupCandidates[1]], skipped_thread_count:1, reason:'Fork copy could not be verified.'});
+          kept_thread_ids:[fixture.cleanupCandidates[1]], skipped_thread_count:1, reason:'A surviving attachment references this thread.'});
         """);
     await browser.WaitFor("""
-        el('cleanup-page-status').textContent.includes('Deleted 1') &&
+        el('cleanup-page-status').textContent.includes('Cleanup completed (1 change).') &&
         el('cleanup-page-status').textContent.includes('Kept data for 1 thread that is still present.') &&
-        el('cleanup-page-status').textContent.includes('Fork copy could not be verified.') &&
+        el('cleanup-page-status').textContent.includes('A surviving attachment references this thread.') &&
         !el('threads').querySelector('button') && !el('check-cleanup').disabled
         """, "A late cleanup result should show the partial-success warning and refresh the directory.");
 }
@@ -458,7 +573,7 @@ static string FindBrowser()
 
 static string DefaultPanelPath([CallerFilePath] string path = "") =>
     Path.Combine(Directory.GetParent(Path.GetDirectoryName(path)!)!.FullName,
-        "skills", "thread-memory", "assets", "handoffs.html");
+        "panel", "assets", "handoffs.html");
 
 sealed class DevTools : IDisposable
 {
@@ -538,6 +653,12 @@ static class HostFixture
         const readerGeometry = () => ['detail-heading', 'note-date', 'note-last-read', 'copy-summary', 'show-thread-id', 'reader-body']
           .map(id => el(id).getBoundingClientRect().toJSON());
         const childNotePaths = () => Array.from(el('subagent-threads').querySelectorAll('button .label'), label => label.textContent);
+        const topicRows = () => Array.from(el('topic-threads').querySelectorAll('button'));
+        const topicButton = id => topicRows().find(button => button.dataset.note === id);
+        const setTopicSearch = query => {
+          el('topic-search').value = query;
+          el('topic-search').dispatchEvent(new Event('input'));
+        };
         const rootPinned = () => {
           const firstChild = el('subagent-threads').querySelector('button');
           return visible('root-note') && el('root-note').querySelector('.label')?.textContent === '/root' &&
@@ -552,6 +673,10 @@ static class HostFixture
         }
         const firstId = '00000000-0000-4000-8000-000000000001';
         const secondId = '00000000-0000-4000-8000-000000000002';
+        const emptyId = '00000000-0000-4000-8000-000000000008';
+        const freshId = '00000000-0000-4000-8000-000000000009';
+        const emptyThread = {thread_id:emptyId, title:'Verified empty thread', archived:false, latest_at:null};
+        const freshThread = {...emptyThread, thread_id:freshId};
         const rows = [firstId, secondId].map((thread_id, i) => ({
           thread_id, title: i === 0 ? 'Thread 1' : 'Thread 2 with a long title '.repeat(8).trim(),
           archived:false, latest_at:'2026-11-24T08:29:00Z'
@@ -569,12 +694,19 @@ static class HostFixture
         const formattedNote = notePrefix + multilingualNote;
         const formattedNoteHtml = '<h2>Example saved note</h2><blockquote><p><span>First line</span><br>\n<span>Second line</span></p></blockquote>' +
           '<ul><li class="task-list-item"><input type="checkbox" checked disabled> Checked</li></ul><p>' + multilingualNote + '</p>';
+        const topicResponse = (id, note) => ({note_id:id, ...note,
+          markdown:'---\ndescription: ' + JSON.stringify(note.description) + '\n---\n' + note.body,
+          updated_at:fixture.noteUpdatedAt, note_available:true});
         const cleanupCandidates = [secondId, '00000000-0000-4000-8000-000000000005', '00000000-0000-4000-8000-000000000006'];
         const fixture = { firstId, secondId, inheritedId, ownTitle, olderTitle, rows, cleanupCandidates,
           noteUpdatedAt:new Date(Date.now() - 25 * 3600000).toISOString(),
           lastReadAt:new Date(Date.now() - 65 * 60000).toISOString(),
           initializations:0, lists:[], previews:[], inheritance:'available', extraChildren:0,
-          ownChildAvailability:true, noteStoreAvailable:true };
+          topics:new Map([[firstId, new Map([
+            ['runtime', {description:'ComfyUI VRAM release', body:'Runtime note text'}],
+            ['output', {description:'Named subdirectories', body:'Output note text'}]
+          ])]]),
+          ownChildAvailability:true, noteStoreAvailable:true, storeMissing:true };
         const send = fields => frame.contentWindow.postMessage({jsonrpc:'2.0', ...fields}, '*');
         function postBarrier() { send({id:'test-barrier', method:'ping'}); }
         addEventListener('message', ({source, data}) => {
@@ -582,6 +714,7 @@ static class HostFixture
           const {id, method, params} = data;
           const reply = result => send({id, result});
           const tool = structuredContent => reply({structuredContent});
+          const toolError = (code, message) => reply({isError:true, structuredContent:{code,message}});
           if (id === 'test-barrier') {
             fixture.barrierReached = true;
           } else if (method === 'ui/initialize') {
@@ -594,14 +727,22 @@ static class HostFixture
             switch (params.name) {
               case 'handoff_list': {
                 fixture.lists.push(args);
+                if (fixture.storeMissing) {
+                  const items = args.query === freshId ? [freshThread] : [];
+                  const selected = args.selected_thread_id === freshId;
+                  tool({items, total:items.length, page:1, total_pages:1, selected_available:selected ? true : null,
+                    selected_archived:selected ? false : null, spawn_index_available:true, note_store_available:false});
+                  break;
+                }
                 if (!fixture.noteStoreAvailable) {
                   tool({items:[], total:0, page:1, total_pages:1, selected_available:null, note_store_available:false});
                   break;
                 }
                 const hideSelected = fixture.hiddenMainAvailability !== undefined;
-                const items = rows.filter(row => (!hideSelected || row.thread_id !== args.selected_thread_id) &&
+                const candidates = args.query === emptyId ? [emptyThread] : args.query === freshId ? [freshThread] : rows;
+                const items = candidates.filter(row => (!hideSelected || row.thread_id !== args.selected_thread_id) &&
                   (args.archive_status === 'all' || row.archived === (args.archive_status === 'archived')));
-                const selected = rows.find(row => row.thread_id === args.selected_thread_id);
+                const selected = [...rows, emptyThread, freshThread].find(row => row.thread_id === args.selected_thread_id);
                 tool({items, total:items.length, page:1, total_pages:1,
                   selected_available:hideSelected ? fixture.hiddenMainAvailability : args.selected_thread_id ? Boolean(selected) : null,
                   selected_archived:hideSelected ? null : selected?.archived, note_store_available:true});
@@ -610,6 +751,11 @@ static class HostFixture
               case 'handoff_children': {
                 fixture.requestedChildPage = args.page;
                 fixture.childQuery = args.query;
+                if (args.thread_id === freshId) {
+                  tool({items:[], total:0, page:1, total_pages:1, spawn_index_available:true, note_store_available:!fixture.storeMissing,
+                    can_include_inherited:false, inheritance_status:'available'});
+                  break;
+                }
                 if (!fixture.noteStoreAvailable) {
                   tool({items:[], total:0, page:1, total_pages:1, spawn_index_available:true,
                     can_include_inherited:true, inheritance_status:'available', note_store_available:false});
@@ -631,20 +777,39 @@ static class HostFixture
               }
               case 'handoff_read':
                 fixture.lastRead = args.thread_id;
-                if (!fixture.noteStoreAvailable) {
+                if (!fixture.noteStoreAvailable && args.note_id) {
+                  toolError('note_not_found', 'Topic not found.');
+                } else if (!fixture.noteStoreAvailable) {
                   tool({summary:null, summary_html:null, updated_at:null, last_read_at:null, note_available:null});
+                } else if (args.note_id) {
+                  const note = fixture.topics.get(args.thread_id)?.get(args.note_id);
+                  if (!note) toolError('note_not_found', 'Topic not found.');
+                  else if (fixture.delayTopic === args.note_id) {
+                    delete fixture.delayTopic;
+                    fixture.topicReply = () => tool(topicResponse(args.note_id, note));
+                  } else tool(topicResponse(args.note_id, note));
                 } else if (args.from_fork === secondId && args.thread_id === inheritedId) {
                   if (fixture.inheritance === 'available') tool({summary:'Example fork snapshot',
                     summary_html:'<p>Example fork snapshot</p>', updated_at:'2026-11-24T08:29:00Z', last_read_at:null, note_available:true});
                   else reply({isError:true, content:[{type:'text', text:'Could not verify the fork history.'}]});
                 } else if (args.thread_id === ownChild.thread_id && fixture.ownChildAvailability !== true) {
                   tool({summary:null, summary_html:null, updated_at:null, last_read_at:null, note_available:fixture.ownChildAvailability});
-                } else if (args.thread_id === secondId) {
-                  tool({summary:null, summary_html:null, updated_at:null, last_read_at:null, note_available:false});
+                } else if (args.thread_id === secondId || args.thread_id === emptyId || args.thread_id === freshId) {
+                  tool({markdown:null, summary_html:null, updated_at:null, last_read_at:null, note_available:false});
                 } else tool({summary:args.thread_id === firstId ? formattedNote : 'Example saved note',
                   summary_html:args.thread_id === firstId ? formattedNoteHtml : '<p>Example saved note</p>', updated_at:fixture.noteUpdatedAt,
-                  last_read_at:args.thread_id === ownChild.thread_id ? fixture.lastReadAt : null, note_available:true});
+                  last_read_at:args.thread_id === ownChild.thread_id ? fixture.lastReadAt : null,
+                  note_available:true});
                 break;
+              case 'handoff_topics': {
+                if (!fixture.noteStoreAvailable) {
+                  tool({items:[]});
+                  break;
+                }
+                const notes = fixture.topics.get(args.thread_id) ?? new Map();
+                tool({items:Array.from(notes, ([id, note]) => ({id, description:note.description, updated_at:fixture.noteUpdatedAt}))});
+                break;
+              }
               case 'handoff_cleanup':
                 if (args.thread_ids) fixture.deletion = {ids:args.thread_ids, finish:tool};
                 else fixture.previews.push(tool);
