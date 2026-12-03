@@ -21,7 +21,13 @@ Follow the Skill to [save a checkpoint before a reset](../SKILL.md#save-a-checkp
 
 Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
-To extract just the IDs in a script, use `& $cli memory topics @target | jq -r '.[].id'`.
+To extract just the IDs in PowerShell, match the start of each Markdown bullet.
+
+```powershell
+& $cli memory topics @target | ForEach-Object {
+    if ($_ -cmatch '^- `([a-z0-9-]+)` ') { $Matches[1] }
+}
+```
 
 Create a topic only when a successful directory listing shows no matching note. Choose an ID absent from the listing because `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
@@ -31,7 +37,10 @@ A topic header has one nonblank, single-line `description` that says when to ope
 $newId = 'comfyui-output'
 if ($newId -eq 'main') { throw 'The ID main is reserved for the main note.' }
 $catalog = & $cli memory topics @target
-if ($catalog | ConvertFrom-Json | Where-Object id -eq $newId) {
+$topicsExit = $LASTEXITCODE
+if ($topicsExit -ne 0) { throw "Could not list topic notes (exit $topicsExit)." }
+$topicPrefix = '^- `{0}` ' -f [regex]::Escape($newId)
+if ($catalog -cmatch $topicPrefix) {
     throw "Topic $newId already exists. Choose an unused ID or update the existing topic."
 }
 $topic = @'

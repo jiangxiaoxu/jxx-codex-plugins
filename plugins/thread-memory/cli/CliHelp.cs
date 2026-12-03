@@ -33,7 +33,7 @@ internal static class CliHelp
         return text.Append("""
             Run Thread-Memory COMMAND --help for inputs, output, and an example.
             Use --thread UUID (default: CODEX_THREAD_ID). Rollout queries also accept --rollout PATH.
-            Queries default to JSON. Memory topics returns JSON and memory read returns Markdown.
+            Rollout queries default to JSON. Memory topics and memory read return Markdown.
             Errors go to stderr. Check the CLI exit code before parsing stdout.
             """).ToString();
     }
@@ -59,9 +59,9 @@ internal static class CliHelp
         var (details, example) = action switch
         {
             "topics" => ("""
-                List the selected thread's other notes (topic notes) as a JSON array of {id, description}.
+                List the selected thread's topic IDs and descriptions in a Markdown list.
                 Find relevant topics by description. Open each with Thread-Memory memory read --note ID.
-                An empty directory returns []. Read the main note with memory read --note main.
+                An empty directory displays No topic notes. Read the main note with memory read --note main.
                 """, "Thread-Memory memory topics"),
             "read" => ("""
                 Write only the saved UTF-8 Markdown to stdout, without adding a newline.

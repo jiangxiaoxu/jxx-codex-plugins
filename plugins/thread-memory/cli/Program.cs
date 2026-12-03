@@ -185,18 +185,18 @@ internal static partial class Program
         {
             case "topics":
                 var entries = TopicNotes.List(store, home, threadId, readHeader: ReadNoteHeader);
-                return WriteStdout(output => WriteJson(output, writer =>
+                return WriteStdout(output =>
                 {
-                    writer.WriteStartArray();
-                    foreach (var entry in entries)
+                    output.Write("## Topic notes\n"u8);
+                    if (entries.Count == 0)
                     {
-                        writer.WriteStartObject();
-                        writer.WriteString("id", entry.Id);
-                        writer.WriteString("description", entry.Description);
-                        writer.WriteEndObject();
+                        output.Write("No topic notes.\n"u8);
+                        return;
                     }
-                    writer.WriteEndArray();
-                }));
+                    output.WriteByte((byte)'\n');
+                    foreach (var entry in entries)
+                        output.Write(Utf8.GetBytes($"- `{entry.Id}` — {entry.Description}\n"));
+                });
             case "read" when noteId is string readId && readId != "main":
                 var topic = TopicNotes.Read(store, home, threadId, readId, readHeader: ReadNoteHeader)
                     ?? throw MissingTopic(readId);

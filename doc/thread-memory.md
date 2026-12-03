@@ -25,9 +25,22 @@ Run `& $cli --help` for quick examples, `& $cli memory --help` for all note acti
 
 Codex manages context-window transitions. Before a context reset, follow the Skill's [checkpoint workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#save-a-checkpoint-before-a-context-reset). After the reset, follow the [recovery workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#resume-after-a-context-reset) to read the topic directory and the main note together and select topic notes as work resumes. When returning to a subject without a reset, start with `memory topics` and read each relevant topic with `memory read --note ID`. Use `search` or `transcript` for earlier rollout evidence. See [context window history](../plugins/thread-memory/skills/thread-memory/references/manual.md#context-window-history-and-token-usage) when you need to inspect a recorded window.
 
+The recovery example prints the topic directory, a blank line, and the saved main note.
+
+```markdown
+## Topic notes
+
+- `note-lifecycle` — Note edits, archives, and fork inheritance
+- `release-and-updates` — Release history and client updates
+
+# Current checkpoint
+
+- Review release metadata before packaging.
+```
+
 Thread notes persist across context resets and rollback. After a rollback, check saved decisions against the current conversation. Each write replaces one whole note. The main-note CLI checks the revision it loaded during that write. Separate reads and writes by multiple editors can overwrite intervening edits.
 
-Commands default to `CODEX_THREAD_ID`. Both `memory read` and `memory write` require `--note`. Use `--note main` for the main note, which takes ordinary Markdown. `memory topics` returns the ID and description of each topic as a JSON array. Use `memory read --note ID` before updating a topic with `memory write --note ID`. A write replaces the whole note with UTF-8 Markdown from stdin. Keep the same note ID, thread, and Codex home, and preserve still-relevant text and the topic's `description` header. If a successful topic listing shows no match for durable details, choose an ID absent from the listing and distinct from `main`. See the [topic workflow](../plugins/thread-memory/skills/thread-memory/references/manual.md#maintain-topic-notes).
+Commands default to `CODEX_THREAD_ID`. Both `memory read` and `memory write` require `--note`. Use `--note main` for the main note, which takes ordinary Markdown. `memory topics` writes `## Topic notes`, then a blank line and one bullet per topic. When empty, it writes `No topic notes.` immediately below the heading. The directory ends with one newline. Use `memory read --note ID` before updating a topic with `memory write --note ID`. A write replaces the whole note with UTF-8 Markdown from stdin. Keep the same note ID, thread, and Codex home, and preserve still-relevant text and the topic's `description` header. If a successful topic listing shows no match for durable details, choose an ID absent from the listing and distinct from `main`. See the [topic workflow](../plugins/thread-memory/skills/thread-memory/references/manual.md#maintain-topic-notes).
 
 `memory read` writes the stored UTF-8 Markdown without adding a line ending. Reading the main note of a known thread succeeds with empty stdout when it has yet to be saved. A missing topic returns `note_not_found`. `memory write` rejects blank input. Main and topic notes over 32 KiB are truncated at a UTF-8 character boundary. Topic notes preserve their header when it fits and shorten the description if the header exceeds the limit. The stored note includes `[Summary truncated]` when there is room after its header. Exit `0` means the submitted note was saved in full. Exit `3` means the truncated note is already stored. Both return a one-line stdout receipt with the note ID and stored UTF-8 byte count, including size guidance above 20 KiB. A full local main write can also report unavailable fork inheritance in its receipt. Memory failures print `Failed [code]: message` on stderr and exit nonzero.
 

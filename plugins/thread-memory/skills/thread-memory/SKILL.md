@@ -17,6 +17,7 @@ After a context reset, start with the topic directory and main note. Either read
 $PSNativeCommandUseErrorActionPreference = $false
 & $cli memory topics
 $topicsExit = $LASTEXITCODE
+''
 & $cli memory read --note main
 $mainExit = $LASTEXITCODE
 if ($topicsExit -ne 0) { exit $topicsExit }
