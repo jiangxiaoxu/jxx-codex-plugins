@@ -21,36 +21,19 @@ Follow the Skill to [save a checkpoint before a reset](../SKILL.md#save-a-checkp
 
 Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
-Before extracting or checking IDs, define this function in the same PowerShell session as the setup. PowerShell 7.4 or later preserves native stdout bytes when redirecting to a file. Reading that file as UTF-8 keeps each topic on its own line regardless of the console code page.
+List the current topics and choose an unused ID. `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. Topic IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
 ```powershell
-function Read-TopicIds {
-    $catalogFile = New-TemporaryFile
-    try {
-        & $cli memory topics @target > $catalogFile.FullName
-        $topicsExit = $LASTEXITCODE
-        if ($topicsExit -ne 0) { throw "Could not list topic notes (exit $topicsExit)." }
-        foreach ($line in (Get-Content -LiteralPath $catalogFile.FullName -Encoding utf8)) {
-            if ($line -cmatch '^- `([a-z0-9-]+)` ') { $Matches[1] }
-        }
-    } finally {
-        [IO.File]::Delete($catalogFile.FullName)
-    }
-}
+& $cli memory topics @target
 ```
-
-To list just the IDs, run `Read-TopicIds`.
-
-Create a topic only when a successful directory listing shows no matching note. Choose an ID absent from the listing because `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
 A topic header has one nonblank, single-line `description` that says when to open the note. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The header counts toward the whole topic's 32 KiB limit. Truncation preserves the header when it fits and shortens the description if the header itself exceeds the limit.
 
+Replace `<unused-topic-id>` with the ID you chose.
+
 ```powershell
-$newId = 'comfyui-output'
+$newId = '<unused-topic-id>'
 if ($newId -eq 'main') { throw 'The ID main is reserved for the main note.' }
-if ((Read-TopicIds) -ccontains $newId) {
-    throw "Topic $newId already exists. Choose an unused ID or update the existing topic."
-}
 $topic = @'
 ---
 description: "ComfyUI output folders, filename prefixes, and explicit subdirectories"
