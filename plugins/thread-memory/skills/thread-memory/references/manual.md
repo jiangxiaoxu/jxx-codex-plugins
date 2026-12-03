@@ -21,13 +21,25 @@ Follow the Skill to [save a checkpoint before a reset](../SKILL.md#save-a-checkp
 
 Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
-To extract just the IDs in PowerShell, match the start of each Markdown bullet.
+Before extracting or checking IDs, define this function in the same PowerShell session as the setup. PowerShell 7.4 or later preserves native stdout bytes when redirecting to a file. Reading that file as UTF-8 keeps each topic on its own line regardless of the console code page.
 
 ```powershell
-& $cli memory topics @target | ForEach-Object {
-    if ($_ -cmatch '^- `([a-z0-9-]+)` ') { $Matches[1] }
+function Read-TopicIds {
+    $catalogFile = New-TemporaryFile
+    try {
+        & $cli memory topics @target > $catalogFile.FullName
+        $topicsExit = $LASTEXITCODE
+        if ($topicsExit -ne 0) { throw "Could not list topic notes (exit $topicsExit)." }
+        foreach ($line in (Get-Content -LiteralPath $catalogFile.FullName -Encoding utf8)) {
+            if ($line -cmatch '^- `([a-z0-9-]+)` ') { $Matches[1] }
+        }
+    } finally {
+        [IO.File]::Delete($catalogFile.FullName)
+    }
 }
 ```
+
+To list just the IDs, run `Read-TopicIds`.
 
 Create a topic only when a successful directory listing shows no matching note. Choose an ID absent from the listing because `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
@@ -36,11 +48,7 @@ A topic header has one nonblank, single-line `description` that says when to ope
 ```powershell
 $newId = 'comfyui-output'
 if ($newId -eq 'main') { throw 'The ID main is reserved for the main note.' }
-$catalog = & $cli memory topics @target
-$topicsExit = $LASTEXITCODE
-if ($topicsExit -ne 0) { throw "Could not list topic notes (exit $topicsExit)." }
-$topicPrefix = '^- `{0}` ' -f [regex]::Escape($newId)
-if ($catalog -cmatch $topicPrefix) {
+if ((Read-TopicIds) -ccontains $newId) {
     throw "Topic $newId already exists. Choose an unused ID or update the existing topic."
 }
 $topic = @'
