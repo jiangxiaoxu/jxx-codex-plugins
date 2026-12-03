@@ -346,6 +346,32 @@ PowerShell 7 normally uses UTF-8 for native commands. In Windows PowerShell 5.1 
 
 Zstandard archives are read sequentially. A scan that reaches a truncated frame reports the affected archive as `invalid_rollout`.
 
+### Scripted topic ID checks
+
+When automating topic creation, read a fresh directory before writing. On PowerShell 7.4 or later, redirect native stdout as bytes and decode the file as UTF-8. With CP936, direct capture can lose a newline after a Chinese description and hide the next ID from a line-based check.
+
+Set `$target` to the note selectors, or `@()` for the current thread, and `$newId` to the candidate ID.
+
+```powershell
+function Read-TopicIds {
+    $catalogFile = New-TemporaryFile
+    try {
+        & $cli memory topics @target > $catalogFile.FullName
+        $topicsExit = $LASTEXITCODE
+        if ($topicsExit -ne 0) { throw "Could not list topic notes (exit $topicsExit)." }
+        foreach ($line in (Get-Content -LiteralPath $catalogFile.FullName -Encoding utf8)) {
+            if ($line -cmatch '^- `([a-z0-9-]+)` ') { $Matches[1] }
+        }
+    } finally {
+        [IO.File]::Delete($catalogFile.FullName)
+    }
+}
+
+if ($newId -eq 'main' -or (Read-TopicIds) -ccontains $newId) {
+    throw "Choose an unused topic ID instead of '$newId'."
+}
+```
+
 ### Build and validate
 
 From the repository root on Windows x64, use the .NET 10 SDK and Visual Studio C++ build tools. Include the CLI and panel EXEs and `Thread-Memory-Imaging.dll` in the plugin's `bin/` directory, and keep `THIRD-PARTY-NOTICES.txt` in the package. Reuse the checked-in DLL for releases that do not change the thumbnail implementation, its dependencies, or its ABI. A clean rebuild can change the DLL bytes even with the same source.
