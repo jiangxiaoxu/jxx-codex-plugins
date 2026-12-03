@@ -157,7 +157,7 @@ async Task VerifyTopics(string home)
         memoryHelp.Contains("memory write --note ID", StringComparison.Ordinal),
         "Memory help should show how to find a topic ID and use it to read or replace that topic.");
     string help = await Query(home, thread, ["topics", "--help"]);
-    Require(help.Contains("{id, description}", StringComparison.Ordinal) &&
+    Require(help.Contains("Markdown list", StringComparison.Ordinal) &&
         help.Contains("memory read --note ID", StringComparison.Ordinal) &&
         !help.Split('\n').Any(line => line.TrimStart().StartsWith("--note", StringComparison.Ordinal)),
         "Topics help should route to a topic read without presenting --note as a directory option.");
@@ -182,12 +182,8 @@ async Task VerifyTopics(string home)
     string second = $"---\ndescription: \"{secondDescription}\"\n---\n\n## Nodes\n";
     await AssertTopicSaved(home, thread, "second", second, created: true);
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), Main);
-    string topics = await Query(home, thread, ["topics"]);
-    AssertTopics(topics, ("first", FirstDescription), ("second", secondDescription));
-    using var directory = JsonDocument.Parse(topics);
-    string selectedId = directory.RootElement.EnumerateArray()
-        .Single(topic => topic.GetProperty("description").GetString() == FirstDescription)
-        .GetProperty("id").GetString()!;
+    const string selectedId = "first";
+    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, FirstDescription), ("second", secondDescription));
 
     string replacement = Topic("Unexpected replacement", "Valid Markdown for either destination.");
     await AssertMemoryError(home, thread, ["write", "--note", selectedId, "--note", "main"],
@@ -263,13 +259,10 @@ async Task VerifyTopics(string home)
     string shortened = await Query(home, thread, ["read", "--note", selectedId]);
     Require(Encoding.UTF8.GetByteCount(shortened) <= Limit, "A topic with an oversized header must still fit the save limit.");
     AssertSaved(longReceipt, shortened, truncated: true, id: selectedId, action: "updated");
-    string shortenedCatalogue = await Query(home, thread, ["topics"]);
-    using var shortenedDirectory = JsonDocument.Parse(shortenedCatalogue);
-    string shortenedDescription = shortenedDirectory.RootElement.EnumerateArray()
-        .Single(topic => topic.GetProperty("id").GetString() == selectedId).GetProperty("description").GetString()!;
+    string shortenedDescription = JsonSerializer.Deserialize<string>(shortened.Split('\n')[1]["description: ".Length..])!;
     Require(shortenedDescription.StartsWith(EscapedPrefix, StringComparison.Ordinal) &&
         shortenedDescription.Length < longDescription.Length, "The shortened description must retain the decoded description prefix.");
-    AssertTopics(shortenedCatalogue, (selectedId, shortenedDescription), ("second", secondDescription));
+    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, shortenedDescription), ("second", secondDescription));
     await AssertTopicSaved(home, thread, selectedId, shortened, created: false);
 
     const string OriginalBody = "## Original body\nKeep this content after re-encoding the header.";
@@ -551,14 +544,13 @@ static SqliteConnection OpenMemoryDatabase(string home)
 static string Topic(string description, string body, string newline = "\n") =>
     string.Join(newline, "---", $"description: {JsonSerializer.Serialize(description)}", "---", "", body);
 
-static void AssertTopics(string json, params (string Id, string Description)[] expected)
+static void AssertTopics(string markdown, params (string Id, string Description)[] expected)
 {
-    using var document = JsonDocument.Parse(json);
-    JsonElement[] entries = document.RootElement.EnumerateArray().ToArray();
-    Require(entries.All(item => item.EnumerateObject().Count() == 2), "The topic directory must contain only IDs and descriptions.");
-    Require(entries.Select(item => (item.GetProperty("id").GetString()!, item.GetProperty("description").GetString()!))
-        .OrderBy(item => item.Item1, StringComparer.Ordinal).SequenceEqual(expected.OrderBy(item => item.Id, StringComparer.Ordinal)),
-        "The topic directory did not return the expected IDs and descriptions.");
+    string body = expected.Length == 0
+        ? "No topic notes.\n"
+        : "\n" + string.Concat(expected.Select(topic => $"- `{topic.Id}` — {topic.Description}\n"));
+    Require(markdown == "## Topic notes\n" + body,
+        "The topic directory did not return the expected Markdown with a single trailing newline.");
 }
 
 async Task AssertTopicSaved(string home, string thread, string id, string markdown, bool created, bool bom = false)

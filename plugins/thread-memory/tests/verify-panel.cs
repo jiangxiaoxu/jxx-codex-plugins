@@ -514,10 +514,8 @@ static async Task VerifyUnarchivedForkAfterTopicArchive(string home, string pane
     Check((await mcp.Tool("handoff_topics", new { thread_id = source })).GetProperty("items").GetArrayLength() == 0
         && MemoryScalar(home, "SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $id", fork) == 0,
         "A CLI archive must hide the source topic in the Panel without depending on the unarchived fork's rollout.");
-    using var topics = JsonDocument.Parse(await RunCli(cli, home, fork, null, "memory", "topics"));
-    var copied = topics.RootElement;
-    Check(copied.GetArrayLength() == 1 && copied[0].GetProperty("id").GetString() == noteId
-        && copied[0].GetProperty("description").GetString() == "Fork-time description"
+    string topics = await RunCli(cli, home, fork, null, "memory", "topics");
+    Check(topics == $"## Topic notes\n\n- `{noteId}` — Fork-time description\n"
         && await RunCli(cli, home, fork, null, "memory", "read", "--note", noteId) == atFork.GetProperty("markdown").GetString(),
         "The unarchived large-header fork must inherit the source topic as of its birth.");
     await mcp.Finish();
