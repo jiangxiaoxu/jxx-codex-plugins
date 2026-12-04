@@ -386,27 +386,48 @@ static async Task VerifyTopicNotes(string home, string panel, string cli)
         && topics[0].GetProperty("description").GetString() == firstDescription
         && topics[0].EnumerateObject().Select(property => property.Name).Order().SequenceEqual(["description", "id", "updated_at"]),
         "The topic directory must expose scoped IDs and descriptions without main note or Markdown bodies.");
+    await RunCli(cli, home, thread, null, "memory", "topics");
+    await RunCli(cli, home, other, null, "memory", "read", "--note", firstId, "--thread", thread);
     var read = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId });
     string? raw = read.GetProperty("markdown").GetString();
     string html = read.GetProperty("summary_html").GetString()!;
+    Check(read.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
+        "Topic listing, cross-thread CLI reads, and panel previews must leave a new topic unread.");
     Check(read.GetProperty("body").GetString() == firstBody
         && read.GetProperty("note_id").GetString() == firstId && read.GetProperty("description").GetString() == firstDescription
-        && read.GetProperty("last_read_at").ValueKind == JsonValueKind.Null
         && raw is not null && raw.StartsWith("---\ndescription: ", StringComparison.Ordinal)
-        && html.Contains("<h3>Paths</h3>", StringComparison.Ordinal) && !html.Contains("description:", StringComparison.Ordinal)
-        && raw == await RunCli(cli, home, thread, null, "memory", "read", "--note", firstId),
-        "The Panel and CLI must share raw topic Markdown while the Panel renders just the body.");
-    await SaveTopic(cli, home, thread, firstId, "Updated externally", "CLI edit");
+        && html.Contains("<h3>Paths</h3>", StringComparison.Ordinal) && !html.Contains("description:", StringComparison.Ordinal),
+        "The panel must preserve raw topic Markdown while rendering just the body.");
 
     const string mainMarkdown = "# Main checkpoint without YAML";
     await SaveNote(cli, home, thread, mainMarkdown);
+    await RunCli(cli, home, thread, null, "memory", "read", "--note", "main");
     var main = await mcp.Tool("handoff_read", new { thread_id = thread });
     Check(main.GetProperty("markdown").GetString() == mainMarkdown && main.GetProperty("description").ValueKind == JsonValueKind.Null,
         "The main note must store plain Markdown without requiring or generating a description.");
+    string? mainReadAt = main.GetProperty("last_read_at").GetString();
+    Check(mainReadAt is not null, "Reading the main note must establish its own self-read time.");
+    Check(raw == await RunCli(cli, home, thread, null, "memory", "read", "--note", firstId),
+        "The CLI must deliver the same topic Markdown as the panel.");
+    var topicReadAt = (await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId })).GetProperty("last_read_at");
+    Check(topicReadAt.ValueKind == JsonValueKind.String && topicReadAt.GetDateTimeOffset().Offset == TimeSpan.Zero,
+        "A topic self-read must expose its UTC timestamp to the panel.");
+    Check((await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId })).GetProperty("last_read_at").ValueKind == JsonValueKind.Null
+        && (await mcp.Tool("handoff_read", new { thread_id = other, note_id = firstId })).GetProperty("last_read_at").ValueKind == JsonValueKind.Null
+        && (await mcp.Tool("handoff_read", new { thread_id = thread })).GetProperty("last_read_at").GetString() == mainReadAt,
+        "A topic self-read must only affect the selected topic in the selected thread.");
+    await RunCli(cli, home, other, null, "memory", "read", "--note", firstId, "--thread", thread);
+    await SaveTopic(cli, home, thread, firstId, "Updated externally", "CLI edit");
     var updated = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId });
-    Check(updated.GetProperty("body").GetString()!.Trim() == "CLI edit", "The Panel must show the updated CLI save.");
+    Check(updated.GetProperty("body").GetString()!.Trim() == "CLI edit"
+        && updated.GetProperty("last_read_at").GetString() == topicReadAt.GetString(),
+        "Cross-thread reads, panel previews, and ordinary edits must preserve a topic's previous self-read time.");
     await RunCli(cli, home, thread, null, "memory", "delete", firstId);
     await mcp.ExpectError("handoff_read", new { thread_id = thread, note_id = firstId }, "note_not_found");
+    var archivedTopicRead = await InvokeCli(cli, home, thread, null, "memory", "read", "--note", firstId);
+    Check(archivedTopicRead.ExitCode == 1 && archivedTopicRead.Stdout.Length == 0
+        && archivedTopicRead.Stderr.StartsWith("Failed [note_not_found]: ", StringComparison.Ordinal),
+        "An archived topic must be unavailable for CLI self-reads.");
     var remainingTopics = (await mcp.Tool("handoff_topics", new { thread_id = thread })).GetProperty("items");
     Check(remainingTopics.GetArrayLength() == 1 && remainingTopics[0].GetProperty("id").GetString() == secondId
         && MemoryScalar(home, "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id AND note_id = 'paths' AND archived = 0", thread) == 2
@@ -416,8 +437,13 @@ static async Task VerifyTopicNotes(string home, string panel, string cli)
         && (await mcp.Tool("handoff_read", new { thread_id = thread })).GetProperty("markdown").GetString() == mainMarkdown,
         "Archiving must hide the selected topic while keeping its history, the main note, and other topics.");
     await SaveTopic(cli, home, thread, firstId, "Recreated topic", "New content under the same ID");
-    Check((await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId })).GetProperty("body").GetString()
-        == "New content under the same ID", "Reopening a recreated topic must show the new content.");
+    var recreated = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId });
+    Check(recreated.GetProperty("body").GetString() == "New content under the same ID"
+        && recreated.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
+        "Reusing an archived topic ID must display the new content with no inherited read time.");
+    await RunCli(cli, home, thread, null, "memory", "read", "--note", firstId);
+    Check((await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId })).GetProperty("last_read_at").ValueKind == JsonValueKind.String,
+        "A recreated topic must record its own self-read time.");
     await SaveTopic(cli, home, thread, secondId, "Description without a body", "");
     var descriptionOnly = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId });
     Check(descriptionOnly.GetProperty("note_available").GetBoolean() && descriptionOnly.GetProperty("body").GetString() == ""
@@ -777,6 +803,10 @@ static async Task VerifySubagentTopicOwners(string home, string panel, string cl
         && childDirectory.GetProperty("items")[0].GetProperty("latest_at").GetString() == firstAt
         && !noMain.GetProperty("note_available").GetBoolean() && noMain.GetProperty("has_topics").GetBoolean(),
         "A saved subagent topic alone must make its main thread and owner discoverable.");
+    await RunCli(cli, home, child, null, "memory", "read", "--note", shared);
+    Check((await ReadTopic(child, shared)).GetProperty("last_read_at").ValueKind == JsonValueKind.String
+        && (await ReadTopic(child, shared, early)).GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
+        "A subagent's self-read time must appear in its current topic and stay hidden in the fork's inherited view.");
 
     await SaveTopic(cli, home, child, shared, "Updated after fork", "Updated subagent body");
     await RunCli(cli, home, child, null, "memory", "delete", shared);
@@ -877,17 +907,29 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     const string noteId = "archive";
     const string topicSnapshot = "Fork-time topic contents";
     await SaveTopic(cli, home, parent, noteId, "Notes at fork creation", topicSnapshot);
+    await RunCli(cli, home, parent, null, "memory", "read", "--note", noteId);
     var topic = await mcp.Tool("handoff_read", new { thread_id = parent, note_id = noteId });
+    Check(topic.GetProperty("last_read_at").ValueKind == JsonValueKind.String,
+        "The source topic must have a self-read time before it is inherited.");
     string forkBirth = topic.GetProperty("updated_at").GetString()!;
     string forkPath = WriteRollout(home, fork, archived: true, forkedFrom: parent, timestamp: forkBirth);
     await SaveNote(cli, home, parent, "Parent note updated after the fork");
     await SaveTopic(cli, home, parent, noteId, "Later description", "Never inherited");
-    Check((await mcp.Tool("handoff_read", new { thread_id = fork, note_id = noteId })).GetProperty("body").GetString() == topicSnapshot,
-        "The archived fork must initialize the main and topic notes available when it was created.");
+    var initialForkTopic = await mcp.Tool("handoff_read", new { thread_id = fork, note_id = noteId });
+    Check(initialForkTopic.GetProperty("body").GetString() == topicSnapshot
+        && initialForkTopic.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
+        "The archived fork must initialize the source topic without inheriting its self-read time.");
     await RunCli(cli, home, parent, null, "memory", "delete", noteId);
     Check(MemoryScalar(home, "SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id AND archived = 1", parent) == 1,
         "The source topic archive must stay in storage until deleted-thread cleanup.");
     await SaveNote(cli, home, deletedChild, "Deleted subagent's note");
+    await SaveTopic(cli, home, deletedChild, noteId, "Deleted subagent's topic", "This topic will be cleaned up.");
+    await RunCli(cli, home, deletedChild, null, "memory", "read", "--note", noteId);
+    Check(MemoryScalar(home, "SELECT COUNT(*) FROM topic_reads WHERE thread_id = $id", deletedChild) == 1,
+        "Cleanup needs a saved topic read timestamp for the deleted subagent.");
+    await RunCli(cli, home, fork, null, "memory", "read", "--note", noteId);
+    string? forkReadAt = (await mcp.Tool("handoff_read", new { thread_id = fork, note_id = noteId })).GetProperty("last_read_at").GetString();
+    Check(forkReadAt is not null, "The fork must have its own self-read timestamp before source cleanup.");
     await SaveNote(cli, home, restored, "Restored after preview");
     await SaveNote(cli, home, archived, "Keep archived notes");
     await RunCli(cli, home, parent, null, "memory", "read", "--note", "main", "--thread", archived);
@@ -940,6 +982,7 @@ static async Task VerifyCleanup(string home, string panel, string cli)
                     + (SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id)
                     + (SELECT COUNT(*) FROM topic_fork_initializations WHERE thread_id = $id)
                     + (SELECT COUNT(*) FROM memory_reads WHERE thread_id = $id)
+                    + (SELECT COUNT(*) FROM topic_reads WHERE thread_id = $id)
                 """, id) == 0,
             "Cleanup did not purge a deleted thread's notes and read timestamp.");
     }
@@ -952,8 +995,9 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     Check(forkNote.GetProperty("summary").GetString() == snapshot
         && forkNote.GetProperty("updated_at").GetString() == snapshotUpdatedAt
         && forkNote.GetProperty("last_read_at").ValueKind == JsonValueKind.Null
-        && forkTopic.GetProperty("body").GetString() == topicSnapshot,
-        "Cleanup must leave the archived fork's already initialized notes intact.");
+        && forkTopic.GetProperty("body").GetString() == topicSnapshot
+        && forkTopic.GetProperty("last_read_at").GetString() == forkReadAt,
+        "Cleanup must leave the archived fork's initialized notes and topic self-read time intact.");
 
     // The original rollout of this fork did not exist until after source cleanup.
     string lateFork = NewId();

@@ -5,7 +5,9 @@ description: Save and restore a thread's checkpoint across context resets using 
 
 # Thread Memory
 
-These examples use PowerShell 7 with UTF-8 native I/O. In each fresh shell call, set `$cli = Join-Path '<directory containing this SKILL.md>' '../../bin/Thread-Memory.exe'` using the actual skill directory, then run `& $cli <command>`. Commands default to your own thread via `CODEX_THREAD_ID`. Pass `--thread UUID` to select another thread.
+These examples use PowerShell 7 with UTF-8 native I/O. In each fresh shell call, set `$cli = Join-Path '<directory containing this SKILL.md>' '../../bin/Thread-Memory.exe'` using the actual skill directory, then run `& $cli <command>`.
+
+Commands default to your own thread via `CODEX_THREAD_ID`. Pass `--thread UUID` to select another thread. From a subagent, pass `--thread $env:CODEX_SESSION_ID` when you explicitly want to list or read the main thread's notes.
 
 Use `& $cli --help` for quick examples and `& $cli COMMAND --help` for options. For worked examples, follow the relevant link below or start with the [manual's table of contents](references/manual.md).
 
@@ -69,7 +71,7 @@ For details that notes and ordinary history lookups do not resolve, see [context
 
 For tool records, `search` matches metadata only. Check payload text with `tool-input --id INPUT_ID` or `tool-output --id OUTPUT_ID`, using the record's `input_id` or `output_id` respectively. See [tool lookup examples](references/manual.md#tool-calls-and-payloads).
 
-`search --limit N` starts with the first matches in rollout order. For recent records, use `--since TIME` or `--window current` for the open window. Reuse the same rollout source for refs, IDs, and cursors. In a subagent, `$env:CODEX_SESSION_ID` identifies the main thread.
+`search --limit N` starts with the first matches in rollout order. For recent records, use `--since TIME` or `--window current` for the open window. Reuse the same rollout source for refs, IDs, and cursors.
 
 After a fork, search the current thread first. If there is no match, run `lineage` and search the ancestors in `fork_chain`, nearest first. Use `search "phrase" --origin inherited` to verify inheritance in the current thread. Treat ancestor-only matches as references. If a saved ref or ID no longer resolves, search for the record to get a fresh one.
 

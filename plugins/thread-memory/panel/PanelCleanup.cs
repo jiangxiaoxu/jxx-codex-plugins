@@ -14,7 +14,7 @@ internal static class PanelCleanup
     ];
     private static readonly string[] AuxiliaryTables =
     [
-        "memory_reads", "child_compactions", "reminder_claims", "rollout_scan_checkpoints", "hook_diagnostics",
+        "memory_reads", "topic_reads", "child_compactions", "reminder_claims", "rollout_scan_checkpoints", "hook_diagnostics",
         "reminder_delivery_policies", "reminder_deliveries", "reminder_compactions",
     ];
 
