@@ -197,10 +197,31 @@ internal static partial class Program
                     foreach (var entry in entries)
                         output.Write(Utf8.GetBytes($"- `{entry.Id}` — {entry.Description}\n"));
                 });
-            case "read" when noteId is string readId && readId != "main":
-                var topic = TopicNotes.Read(store, home, threadId, readId, readHeader: ReadNoteHeader)
-                    ?? throw MissingTopic(readId);
-                return WriteStdout(output => output.Write(Utf8.GetBytes(topic.Markdown)));
+            case "read" when noteId is not null:
+                TopicNotes.TopicNote? topic = null;
+                string? savedMarkdown;
+                if (noteId == "main")
+                {
+                    savedMarkdown = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader)?.Summary;
+                }
+                else
+                {
+                    topic = TopicNotes.Read(store, home, threadId, noteId, readHeader: ReadNoteHeader)
+                        ?? throw MissingTopic(noteId);
+                    savedMarkdown = topic.Markdown;
+                }
+
+                int status = WriteStdout(output => output.Write(Utf8.GetBytes(savedMarkdown ?? "")));
+                if (status == 0 && savedMarkdown is { Length: > 0 } &&
+                    Guid.TryParse(Environment.GetEnvironmentVariable("CODEX_THREAD_ID"), out Guid caller) &&
+                    threadId == caller.ToString("D"))
+                {
+                    if (topic is null)
+                        MemoryReads.Record(store, threadId);
+                    else
+                        TopicReads.Record(store, threadId, topic);
+                }
+                return status;
             case "write" when noteId is string writeId && writeId != "main":
                 using (var topicInput = Console.OpenStandardInput())
                 {
@@ -213,21 +234,10 @@ internal static partial class Program
                 if (!TopicNotes.Delete(store, home, threadId, topicId, readHeader: ReadNoteHeader))
                     throw MissingTopic(topicId);
                 return WriteStdout(output => output.Write(Utf8.GetBytes($"Deleted topic note: {topicId}.\n")));
-            case "read" or "write" when noteId == "main":
+            case "write" when noteId == "main":
                 break;
             default:
                 throw new InvalidOperationException($"Unrouted memory action: {action}.");
-        }
-
-        if (action == "read")
-        {
-            var note = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader);
-            int status = WriteStdout(output => output.Write(Utf8.GetBytes(note?.Summary ?? "")));
-            if (status == 0 && note?.Summary is { Length: > 0 } &&
-                Guid.TryParse(Environment.GetEnvironmentVariable("CODEX_THREAD_ID"), out Guid caller) &&
-                threadId == caller.ToString("D"))
-                MemoryReads.Record(store, threadId);
-            return status;
         }
 
         string summary;

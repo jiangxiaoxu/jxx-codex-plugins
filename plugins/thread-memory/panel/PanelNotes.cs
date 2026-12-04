@@ -116,8 +116,10 @@ internal static class PanelNotes
         }
         if (topic is null)
             throw NoteNotFound(noteId);
+        string? lastRead = fork is null && TopicReads.LastReadAt(store, thread, topic) is long readAt
+            ? HookStore.FormatTimestamp(readAt) : null;
         return new PanelNote(thread, topic.Markdown, PanelThreads.NoteTimestamp(topic.UpdatedUs), topic.Id, topic.Description,
-            topic.Body).Result(available: true);
+            topic.Body).Result(available: true, lastRead: lastRead);
     }
 
     internal static long? LatestTopicTime(SqliteConnection connection, string thread, long cutoff = long.MaxValue)

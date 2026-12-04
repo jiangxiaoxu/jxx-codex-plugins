@@ -10,7 +10,7 @@ internal static class TopicNotes
 
     internal sealed record Entry(string Id, string Description, long UpdatedUs);
 
-    internal sealed record TopicNote(string Id, string Description, string Markdown, long UpdatedUs)
+    internal sealed record TopicNote(string Id, string Description, string Markdown, long UpdatedUs, long Revision = 0)
     {
         internal string Body => Markdown[ParseMarkdown(Markdown).BodyStart..];
     }
@@ -56,15 +56,15 @@ internal static class TopicNotes
 
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT description, markdown, updated_us FROM (
-                SELECT description, markdown, updated_us, archived FROM topic_revisions
+            SELECT description, markdown, updated_us, revision FROM (
+                SELECT description, markdown, updated_us, revision, archived FROM topic_revisions
                 WHERE thread_id = $thread AND note_id = $note ORDER BY effective_us DESC, revision DESC LIMIT 1
             ) WHERE archived = 0
             """;
         command.Parameters.AddWithValue("$thread", threadId);
         command.Parameters.AddWithValue("$note", id);
         using var row = command.ExecuteReader();
-        return row.Read() ? new(id, row.GetString(0), row.GetString(1), row.GetInt64(2)) : null;
+        return row.Read() ? new(id, row.GetString(0), row.GetString(1), row.GetInt64(2), row.GetInt64(3)) : null;
     }
 
     internal static WriteResult Write(HookStore store, string home, string threadId, string id, string markdown,
