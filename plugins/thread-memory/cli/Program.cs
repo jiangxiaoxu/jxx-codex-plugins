@@ -268,8 +268,9 @@ internal static partial class Program
     private static int WriteNoteReceipt(string noteId, string action, string markdown, bool truncated = false, string? inheritance = null)
     {
         int bytes = Utf8.GetByteCount(markdown);
+        double sizeKiB = bytes / 1024.0;
         var receipt = new StringBuilder();
-        receipt.Append(FormattableString.Invariant($"Note '{noteId}' {action}. Stored size: {bytes:N0} UTF-8 bytes."));
+        receipt.Append(FormattableString.Invariant($"Note '{noteId}' {action}. Stored size: {sizeKiB:F2} KiB."));
         if (truncated)
             receipt.Append(FormattableString.Invariant($" Input exceeded {MaxNoteBytes / 1024} KiB and was truncated."));
         if (bytes > NoteNoticeThresholdKiB * 1024)
