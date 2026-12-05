@@ -595,7 +595,7 @@ static void AssertSaved(string result, string expected, bool truncated = false, 
     string? inheritance = null)
 {
     int expectedBytes = Encoding.UTF8.GetByteCount(expected);
-    string receipt = FormattableString.Invariant($"Note '{id}' {action}. Stored size: {expectedBytes:N0} UTF-8 bytes.");
+    string receipt = FormattableString.Invariant($"Note '{id}' {action}. Stored size: {expectedBytes / 1024m:F2} KiB.");
     if (truncated)
         receipt += FormattableString.Invariant($" Input exceeded {Limit / 1024} KiB and was truncated.");
     if (expectedBytes > NoticeThreshold)
