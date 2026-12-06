@@ -1,6 +1,6 @@
 {
   "name": "thread-memory",
-  "version": "0.1.102",
+  "version": "0.1.103",
   "mcpServers": "./mcp.json",
   "description": "Maintain persistent Markdown thread notes and retrieve details from local rollout history.",
   "author": {
