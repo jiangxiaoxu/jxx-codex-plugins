@@ -40,7 +40,7 @@ When returning to a subject without a reset, start with `memory topics`, then re
 
 ## Maintain notes
 
-Keep the active goal, open requests, constraints, verified progress, still-relevant decisions, and next steps in the main note. Remove resolved items from open work and keep conclusions that still affect the task. Keep durable subject details in topics. Read before replacing a note and preserve relevant content, including paused work.
+Keep the active goal, open requests, constraints, verified progress, relevant decisions, and next steps in `main`. Reduce completed work to conclusions that still matter and topic IDs. Save and verify durable details in topics before removing them from `main`.
 
 For details recoverable from the repository, keep a file path with a heading or code symbol and why it matters. Add the commit SHA when the exact revision matters. Use rollout refs, search phrases, or report links for other evidence.
 
@@ -51,18 +51,15 @@ Use the `memory topics` directory to compare relevant topics by when they should
 - **Merge** topics when they are used in the same or overlapping situations that one short description can cover. Keep an existing ID that still fits. Save and read back the merged note, update known references, then archive the redundant topics when authorized. Split a topic only when its parts serve distinct recurring situations.
 - **Archive** a fully obsolete or superseded topic when the task authorizes it and no open work or unique reusable details remain. Treat size and age as signals to review the topic. See [merge and archive steps](references/manual.md#merge-rename-or-archive-a-topic).
 
-`memory write --note ID` replaces the whole note. Reuse the note ID and any `--thread` or `--codex-home` selectors. Send the complete UTF-8 Markdown, including the topic header. Capture clipped reads in full before editing. See [write and preview examples](references/manual.md#maintain-topic-notes).
+`memory write --note ID` replaces the whole note with UTF-8 Markdown, including a topic's header. Before replacing a note, read it in full and preserve relevant content, including paused work. Reuse the note ID and any `--thread` or `--codex-home` selectors. See [write and preview examples](references/manual.md#maintain-topic-notes).
 
 On first access, an ordinary main-thread fork copies the notes still available from its creation time. A subagent starts with an empty set of notes.
 
 ### Condense growing notes
 
-Aim for 20 KiB or less per note. Treat 26 KiB as a writing budget for notes that need extra detail. Use `memory topics` to spot oversized topics in largest-first order and descriptions over 120 Unicode characters on stderr. Reads and writes also warn about oversized notes, and topic writes warn about long descriptions. Before the next write to a flagged note, condense oversized content toward 20 KiB and shorten any flagged description.
+Aim for 20 KiB or less per note, with up to 26 KiB for essential details. Use `memory topics` to find notes and descriptions to shorten. Act on stderr warnings before the next write to a flagged note. Replace stale details, combine duplicates, and link to existing evidence.
 
-- For `main`, condense completed work to key conclusions and topic IDs. Move durable details to the relevant topics, write and verify those topics, then replace `main`.
-- For a topic, replace stale details, combine duplicates, and reduce repeated evidence to references.
-
-A write above the 32 KiB limit fails with `note_too_large` and keeps the previous note. Use the complete draft and saved note to preserve relevant information, then condense and retry. Capture read Markdown and successful write receipts from stdout.
+`note_too_large` rejects writes above 32 KiB and keeps the saved note. Condense the full draft, preserving relevant details from the saved note, then retry. Capture Markdown and successful receipts from stdout.
 
 ## Look up rollout history
 

@@ -21,7 +21,7 @@ Follow the Skill to [save a checkpoint before a reset](../SKILL.md#save-a-checkp
 
 Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. Use the Skill's [topic maintenance rules](../SKILL.md#maintain-notes) to choose the appropriate action. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
-When a repository file already contains the details, keep a reference and the reason to reopen it. A release handoff can say `Recheck the Native AOT commands in doc/thread-memory.md under Build and validate.` Pin a commit SHA for revision-specific evidence.
+A release handoff can point to its source with `Recheck the Native AOT commands in doc/thread-memory.md under Build and validate.`
 
 List the current topics to find a match. For a new topic, choose an unused ID. `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. Topic IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
@@ -29,7 +29,7 @@ List the current topics to find a match. For a new topic, choose an unused ID. `
 & $cli memory topics @target
 ```
 
-On success, `memory topics` prints the directory to stdout and exits `0`. It reports topic IDs and sizes above 20 KiB on stderr, largest first, with guidance to condense or split them. It also lists IDs with descriptions over 120 Unicode characters. Stderr is quiet when neither warning applies.
+On success, `memory topics` prints the directory to stdout and exits `0`. It reports topic IDs and sizes above 20 KiB on stderr, largest first, with guidance to condense or split them.
 
 A topic header has one nonblank, single-line `description`. Name the situation or action that should prompt a read. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The 32 KiB limit counts all UTF-8 Markdown bytes, including the topic header and every line ending, even at the end. For `main`, trailing CR and LF are removed before counting and saving.
 
@@ -51,17 +51,19 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 
 A successful write returns a receipt on stdout with the note ID and stored size in KiB. A successful read returns the complete stored Markdown on stdout, including the topic header. Reading an unsaved main note succeeds with empty stdout. A missing topic fails with `note_not_found`.
 
-Successful reads and writes exit `0` and print a size warning to stderr when the note exceeds 20 KiB of UTF-8 Markdown. A successful topic write also warns on stderr if its decoded description exceeds 120 Unicode characters. The threshold is advisory and the full description is saved. Keep stderr separate when capturing the Markdown or receipt. In PowerShell, `2>&1` merges diagnostics into the captured result.
+Successful reads and writes exit `0` and warn on stderr when the note exceeds 20 KiB of UTF-8 Markdown. `memory topics` and successful topic writes also report the topic ID on stderr when its decoded description exceeds 120 Unicode code points. Writes still save the full description. With no warnings, `memory topics` leaves stderr empty. Keep the streams separate when capturing stdout. In PowerShell, `2>&1` merges them.
 
 Writes reject blank input. A write over 32 KiB exits `1`, prints `Failed [note_too_large]` with the submitted size and limit to stderr, and keeps the previous saved note. Stdout is empty. Use the complete draft and saved note to [condense the note](../SKILL.md#condense-growing-notes) before retrying. See [how to forward the write exit code](#forward-a-write-exit-code) from a script.
 
 ### Merge, rename, or archive a topic
 
-For a merge, keep an existing destination ID whose description can cover the combined use. Read both notes in full and preserve open work and unique reusable details. For a rename, read the complete source and choose an unused destination ID. Reuse the same `@target` selectors for the source read, destination write and read-back, and archive so all operations use the same thread and Codex home.
+Reuse the same `@target` for reads, writes, and archives to keep the thread and Codex home consistent.
 
-Write the complete destination with a description that says when to open it, then read it back and verify the retained content. Update known references, including any in the main note or related topics. When authorized, archive the redundant source with `& $cli memory delete $sourceId @target`, where `$sourceId` is the redundant topic ID.
+For a merge, read both notes in full and keep an existing ID whose description fits the combined use. Preserve open work and unique reusable details. For a rename, read the full source and choose an unused destination ID. Write the complete destination with a description that says when to open it, read it back to verify the retained content, then update known references before archiving the source.
 
-Before retiring an obsolete or superseded topic, read it in full. Make sure no open work or unique reusable details remain and address known references. For an authorized archive, use `memory delete` with the same topic ID and `@target` used for the read. Archiving removes the topic from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
+For a standalone archive, read the obsolete or superseded topic in full, confirm no open work or unique reusable details remain, and address known references.
+
+For any authorized archive, run `& $cli memory delete $sourceId @target`, where `$sourceId` is the topic to archive. Archiving removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
 ### Inspect a topic body
 
