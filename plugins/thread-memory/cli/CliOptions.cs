@@ -99,7 +99,7 @@ internal sealed class CliOptions
                     options.MemoryDeleteId = argument;
                     continue;
                 }
-                if (options.Command is not ("memory" or "search") || options.Pattern is not null)
+                if (options.Command is not ("memory" or "search" or "transcript") || options.Pattern is not null)
                     throw Invalid(export ? "Unexpected attachment export argument. Repeat --id or pipe IDs to --id -."
                         : media ? $"Unexpected argument for {options.Command}." : $"Unexpected argument: {argument}.");
                 if (options.Command == "memory" && argument is not ("topics" or "read" or "write" or "delete"))
@@ -221,6 +221,8 @@ internal sealed class CliOptions
             throw Invalid("search requires a pattern.");
         if (Command == "search" && Pattern?.Length == 0)
             throw new CliInputException("Search pattern must not be empty.");
+        if (Command == "transcript" && Pattern?.Length == 0)
+            throw Invalid("Transcript pattern must not be empty.");
         Exclusive("--thread", "--rollout");
         Exclusive("--by-response", "--by-summary");
         Exclusive("--field", "--field-index", "--metadata-only");

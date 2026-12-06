@@ -121,7 +121,13 @@ To save an edit after a successful read, update the full Markdown in `$note`, in
 
 Use `transcript --last 6 --max-chars 240` for recent chat. It returns up to six latest matching messages within the text budget, in rollout order. Omit `--last` for forward pagination. `--phase final` matches `.phase == "final_answer"`.
 
-Use `search` for readable rollout fields and tool metadata. Multiple rollout records can yield hits for one chat message. Keep the cursor and diagnostics when filtering a page with `jq`.
+Pass a phrase as a positional argument to find exact wording in chat. Matching is literal and case-sensitive, and it checks the full message before applying page limits. Excerpts are taken around the first match.
+
+```powershell
+& $cli transcript @source '提交' --role user --last 6
+```
+
+Use `search` for readable rollout fields, older messages kept only in events, and tool metadata. Multiple rollout records can yield hits for one chat message. Keep the cursor and diagnostics when filtering a page with `jq`.
 
 ```powershell
 & $cli search @source 'phrase' --limit 5 |
@@ -152,6 +158,8 @@ A missing segment or damaged-record count means a zero-hit result may be incompl
 Pass a `ref` from `search` or JSON `transcript` to `read --ref` with the same source. The text is in `.items[].fields[].text`. Use `path` and `line` to locate the source. The excerpt cap defaults to 1,000 characters with a ref and 400 for `search` or plain `read`. Raise `--max-chars` and, if needed, `--budget-chars` to read more.
 
 For a search ref, `text_truncated` means the automatic excerpt omitted part of the matching field. Use `--chars START:END` for a zero-based slice with the end excluded. On an explicit or saved slice, `text_truncated` means the budget cut the requested range.
+
+JSON `transcript` phrase results report `match_start`, `match_end`, and `text_offset` (the start of the excerpt) in Unicode code points. To read the matching passage, use `read --ref REF --chars START:END` with the message's `ref` and a range that includes the match bounds.
 
 ```powershell
 $messageRef = & $cli transcript @source --last 1 |
@@ -275,7 +283,7 @@ Codex records a Token Budget context reset in the local rollout as a `compacted`
 
 ### Recover a missing detail
 
-Use `search` or `transcript` if you know the phrase or message. `recover` compares messages and images before the selected boundary with those retained in the recorded replacement history. A historical summary can express an omitted message in different words. Without `--window`, recovery uses the latest window boundary written by the selected thread in its active rollout. Pass a recovered `image_id` to `export-image --id ID --original` for full resolution.
+Use `transcript "phrase"` to find known chat wording or `search "phrase"` to inspect rollout records. `recover` compares messages and images before the selected boundary with those retained in the recorded replacement history. A historical summary can express an omitted message in different words. Without `--window`, recovery uses the latest window boundary written by the selected thread in its active rollout. Pass a recovered `image_id` to `export-image --id ID --original` for full resolution.
 
 ```powershell
 & $cli recover @source --max-images 0 --max-messages 4 --max-chars 1200 |

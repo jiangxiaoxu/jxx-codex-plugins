@@ -520,6 +520,9 @@ internal static partial class RecordProjection
         return Math.Min(end, text.Length) - pairs;
     }
 
+    internal static int HitOffset(int length, int start, int end, int maxChars) =>
+        Math.Max(0, Math.Min(start - Math.Max(0, maxChars - (end - start)) / 2, length - maxChars));
+
     internal static string Slice(string text, int start, int end)
     {
         if (start >= text.Length || start >= end)
