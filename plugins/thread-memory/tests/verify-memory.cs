@@ -23,8 +23,6 @@ if (!File.Exists(cli))
 
 const int Limit = 32 * 1024;
 const int NoticeThreshold = 20 * 1024;
-const int WritingLimitKiB = 26;
-const string TruncationMarker = "\n\n[Summary truncated]";
 string sandbox = Directory.CreateTempSubdirectory("thread-memory-note-").FullName;
 string scenario = "UTF-8 notes, CLI thread selection, and lazy fork isolation";
 
@@ -38,6 +36,9 @@ try
     Console.WriteLine($"Passed {scenario}.");
     scenario = "other-note directory, explicit IDs, exact Markdown, and topic archival";
     await VerifyTopics(NewHome("topics"));
+    Console.WriteLine($"Passed {scenario}.");
+    scenario = "topic size and description guidance on stderr";
+    await VerifyTopicGuidance(NewHome("topic-guidance"));
     Console.WriteLine($"Passed {scenario}.");
     scenario = "legacy main-note revisions and read timestamp survive topic writes";
     await VerifyLegacyMain(NewHome("migration"));
@@ -89,27 +90,22 @@ async Task VerifyBounds(string home)
     const string Heading = "Goal\n";
     const string Multibyte = "\u754c";
 
-    string noticeBody = new string('x', NoticeThreshold - Encoding.UTF8.GetByteCount(Heading + Multibyte));
-    string atThreshold = Heading + noticeBody + Multibyte;
-    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: atThreshold), atThreshold);
-    AssertRead(await Query(home, thread, ["read", "--note", "main"]), atThreshold);
-
+    string atThreshold = Heading + new string('x', NoticeThreshold - Encoding.UTF8.GetByteCount(Heading + Multibyte)) + Multibyte;
     string aboveThresholdNote = atThreshold + "x";
-    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: aboveThresholdNote), aboveThresholdNote);
-    AssertRead(await Query(home, thread, ["read", "--note", "main"]), aboveThresholdNote);
+    foreach (string note in new[] { atThreshold, aboveThresholdNote })
+    {
+        await AssertNoteWritten(home, thread, "main", note, note, "saved");
+        await AssertNoteRead(home, thread, "main", note);
+    }
 
     string body = new string('x', Limit - Encoding.UTF8.GetByteCount(Heading + Multibyte)) + Multibyte;
     string atLimit = Heading + body;
-    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: atLimit + "\r\n"), atLimit);
-    AssertRead(await Query(home, thread, ["read", "--note", "main"]), atLimit);
+    await AssertNoteWritten(home, thread, "main", $"\uFEFF{atLimit}\r\n", atLimit, "saved");
+    await AssertNoteRead(home, thread, "main", atLimit);
 
-    string prefix = Heading + new string('x', Limit - Encoding.UTF8.GetByteCount(Heading + TruncationMarker) - 1);
-    string saved = prefix + TruncationMarker;
-    string written = await Query(home, thread, ["write", "--note", "main"],
-        stdin: prefix + Multibyte + new string('x', 70_000), expectedExit: 3);
-    AssertSaved(written, saved, truncated: true);
-    Require(Encoding.UTF8.GetByteCount(saved) == Limit - 1, "The fixture did not cross the limit inside a UTF-8 character.");
-    AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
+    string crossingLimit = atLimit.Insert(atLimit.Length - Multibyte.Length, "x");
+    await AssertOversizedWrite(home, thread, "main", crossingLimit);
+    await AssertNoteRead(home, thread, "main", atLimit);
 
     const string FailurePrefix = "Failed [invalid_input]: ";
     string longSpaces = new(' ', Limit * 3);
@@ -120,7 +116,7 @@ async Task VerifyBounds(string home)
         Require(error.ExitCode == 1 && error.Stdout.Length == 0 &&
             error.Stderr.TrimEnd('\r', '\n') == FailurePrefix + "memory write requires a nonempty UTF-8 note on stdin",
             "A blank write did not return the expected invalid_input error.");
-        AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
+        await AssertNoteRead(home, thread, "main", atLimit);
     }
 
     foreach (byte[] invalidTail in new byte[][] { [0xff], [0xe2, 0x82] })
@@ -128,22 +124,21 @@ async Task VerifyBounds(string home)
         byte[] invalidNote = [.. Encoding.UTF8.GetBytes(Heading + longSpaces), .. invalidTail];
         CliResult error = await Invoke(home, thread, ["write", "--note", "main"], stdin: null, rawInput: invalidNote);
         Require(error.ExitCode == 1 && error.Stdout.Length == 0 && error.Stderr.StartsWith(FailurePrefix, StringComparison.Ordinal),
-            "A truncated write accepted malformed UTF-8 in the discarded tail.");
-        AssertRead(await Query(home, thread, ["read", "--note", "main"]), saved);
+            "An oversized write with malformed UTF-8 should report invalid_input.");
+        await AssertNoteRead(home, thread, "main", atLimit);
     }
 
-    string marker = TruncationMarker.TrimStart();
     string original = longSpaces + Multibyte;
-    AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: original, expectedExit: 3), marker, truncated: true);
-    AssertRead(await Query(home, thread, ["read", "--note", "main"]), marker);
+    await AssertOversizedWrite(home, thread, "main", original);
+    await AssertNoteRead(home, thread, "main", atLimit);
     string condensed = original.TrimStart();
     AssertSaved(await Query(home, thread, ["write", "--note", "main"], stdin: condensed), condensed);
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), Multibyte);
 
-    CliResult brokenPipe = await Invoke(home, thread, ["write", "--note", "main"], original, closeStdout: true);
+    CliResult brokenPipe = await Invoke(home, thread, ["write", "--note", "main"], aboveThresholdNote, closeStdout: true);
     Require(brokenPipe.ExitCode == 141 && brokenPipe.Stderr.Length == 0,
         $"A closed receipt pipe should exit quietly with 141, got {brokenPipe.ExitCode}: {brokenPipe.Stderr}");
-    AssertRead(await Query(home, thread, ["read", "--note", "main"]), marker);
+    await AssertNoteRead(home, thread, "main", aboveThresholdNote);
 }
 
 async Task VerifyTopics(string home)
@@ -178,7 +173,7 @@ async Task VerifyTopics(string home)
     const string FirstDescription = "Output filenames, 目录, and \"prefixes\" U0001f3af";
     string first = Topic(FirstDescription, "## Layout\r\nKeep CRLF.\r\n\r\n", newline: "\r\n");
     await AssertTopicSaved(home, thread, "first", first, created: true, bom: true);
-    string secondDescription = "Python workflow conversion " + new string('\u76ee', 512);
+    string secondDescription = "Python workflow conversion " + new string('\u76ee', 60);
     string second = $"---\ndescription: \"{secondDescription}\"\n---\n\n## Nodes\n";
     await AssertTopicSaved(home, thread, "second", second, created: true);
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), Main);
@@ -212,70 +207,33 @@ async Task VerifyTopics(string home)
     await AssertMemoryError(home, thread, update, "invalid_description", stdin: "---\ndescription: \"\\n\"\n---\nBody");
     await AssertMemoryError(home, thread, update, "invalid_description",
         stdin: "---\ndescription: \"First line\\nSecond line\"\n---\nBody");
+    string atThreshold = updated + new string('x', NoticeThreshold - Encoding.UTF8.GetByteCount(updated) - 2) + "\r\n";
+    foreach (string note in new[] { atThreshold, atThreshold + "\n" })
+    {
+        await AssertTopicSaved(home, thread, selectedId, note, created: false);
+        await AssertNoteRead(home, thread, selectedId, note);
+    }
+
     string boundary = updated + new string('x', Limit - Encoding.UTF8.GetByteCount(updated));
     await AssertTopicSaved(home, thread, selectedId, boundary, created: false, bom: true);
-    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), boundary);
-    AssertSaved(await Query(home, thread, update, stdin: boundary + "\r\n"), boundary, id: selectedId, action: "updated");
-    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), boundary);
+    await AssertNoteRead(home, thread, selectedId, boundary);
 
-    string prefix = updated + new string('x', Limit - Encoding.UTF8.GetByteCount(updated + TruncationMarker) - 1);
-    string truncated = prefix + TruncationMarker;
-    string originalTopic = prefix + "界" + new string('x', 70_000) + "\nRecord the handoff.";
-    string truncatedReceipt = await Query(home, thread, update, stdin: originalTopic, expectedExit: 3);
-    AssertSaved(truncatedReceipt, truncated, truncated: true, id: selectedId, action: "updated");
-    string savedTopic = await Query(home, thread, ["read", "--note", selectedId]);
-    AssertRead(savedTopic, truncated);
-    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, UpdatedDescription), ("second", secondDescription));
-    string condensed = Topic(UpdatedDescription, originalTopic.Split('\n')[^1]);
+    string oversizedDescription = Topic(new string('界', 5_500), "The escaped description alone exceeds the limit.");
+    string oversizedBody = Topic("Unexpected replacement", new string('界', Limit / 3));
+    foreach (string oversized in new[] { boundary + "x", boundary + "\r\n", oversizedBody, oversizedDescription })
+    {
+        await AssertOversizedWrite(home, thread, selectedId, oversized);
+        await AssertNoteRead(home, thread, selectedId, boundary);
+    }
+
+    await AssertOversizedWrite(home, thread, "unwritten", oversizedBody);
+    await AssertMemoryError(home, thread, ["read", "--note", "unwritten"], "note_not_found");
+    string[] warnings = await ReadTopicWarnings(home, thread, (selectedId, UpdatedDescription), ("second", secondDescription));
+    Require(warnings.Contains("- 'first' (32.00 KiB)"), "The directory should still report the existing topic's size after rejection.");
+
+    string condensed = Topic(UpdatedDescription, "Record the handoff.");
     await AssertTopicSaved(home, thread, selectedId, condensed, created: false);
     AssertRead(await Query(home, thread, ["read", "--note", selectedId]), condensed);
-
-    const string HeaderStart = "---\ndescription: ";
-    const string ClosingFence = "\n---";
-    int descriptionBytes = Limit - Encoding.UTF8.GetByteCount(HeaderStart + ClosingFence);
-    string nearLimitDescription = new string('x', descriptionBytes - 4);
-    string nearLimitHeader = HeaderStart + nearLimitDescription + ClosingFence + "\n";
-    string nearLimitReceipt = await Query(home, thread, update, stdin: nearLimitHeader + "The body cannot fit.", expectedExit: 3);
-    string nearLimitSaved = await Query(home, thread, ["read", "--note", selectedId]);
-    Require(nearLimitSaved.StartsWith(nearLimitHeader, StringComparison.Ordinal) &&
-        Encoding.UTF8.GetByteCount(nearLimitSaved) <= Limit, "A valid topic header must be preserved when there is no room for the marker.");
-    AssertSaved(nearLimitReceipt, nearLimitSaved, truncated: true, id: selectedId, action: "updated");
-    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, nearLimitDescription), ("second", secondDescription));
-
-    string limitDescription = new string('x', descriptionBytes);
-    string headerAtLimit = HeaderStart + limitDescription + ClosingFence;
-    string atLimitReceipt = await Query(home, thread, update, stdin: headerAtLimit + "\r\nBody", expectedExit: 3);
-    AssertSaved(atLimitReceipt, headerAtLimit, truncated: true, id: selectedId, action: "updated");
-    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), headerAtLimit);
-    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, limitDescription), ("second", secondDescription));
-
-    await AssertMemoryError(home, thread, update, "invalid_description", stdin: headerAtLimit + "bad\nBody");
-    await AssertMemoryError(home, thread, update, "invalid_description", stdin: "\uFEFF" + headerAtLimit + "\U0001F680\nBody");
-    AssertRead(await Query(home, thread, ["read", "--note", selectedId]), headerAtLimit);
-
-    const string EscapedPrefix = "Quoted \"title\", \\path, and 目录 ";
-    string longDescription = EscapedPrefix + new string('界', Limit / 3);
-    string longReceipt = await Query(home, thread, update, stdin: Topic(longDescription, "Body after the long description."), expectedExit: 3);
-    string shortened = await Query(home, thread, ["read", "--note", selectedId]);
-    Require(Encoding.UTF8.GetByteCount(shortened) <= Limit, "A topic with an oversized header must still fit the save limit.");
-    AssertSaved(longReceipt, shortened, truncated: true, id: selectedId, action: "updated");
-    string shortenedDescription = JsonSerializer.Deserialize<string>(shortened.Split('\n')[1]["description: ".Length..])!;
-    Require(shortenedDescription.StartsWith(EscapedPrefix, StringComparison.Ordinal) &&
-        shortenedDescription.Length < longDescription.Length, "The shortened description must retain the decoded description prefix.");
-    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, shortenedDescription), ("second", secondDescription));
-    await AssertTopicSaved(home, thread, selectedId, shortened, created: false);
-
-    const string OriginalBody = "## Original body\nKeep this content after re-encoding the header.";
-    string escapedDescription = new string('界', 5_500);
-    string escapedInput = Topic(escapedDescription, OriginalBody);
-    Require(Encoding.UTF8.GetByteCount(escapedInput) - Encoding.UTF8.GetByteCount(OriginalBody) > Limit,
-        "The JSON-escaped header fixture must exceed the save limit before re-encoding.");
-    string reencodedReceipt = await Query(home, thread, update, stdin: escapedInput, expectedExit: 3);
-    string reencoded = await Query(home, thread, ["read", "--note", selectedId]);
-    Require(reencoded.EndsWith(OriginalBody + TruncationMarker, StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(reencoded) <= Limit,
-        "A re-encoded topic header must leave the original body intact when it fits.");
-    AssertSaved(reencodedReceipt, reencoded, truncated: true, id: selectedId, action: "updated");
-    AssertTopics(await Query(home, thread, ["topics"]), (selectedId, escapedDescription), ("second", secondDescription));
 
     AssertRead(await Query(home, thread, ["read", "--note", "second"]), second);
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), Main);
@@ -289,6 +247,44 @@ async Task VerifyTopics(string home)
     AssertRead(await Query(home, other, ["read", "--note", "first"]), first);
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), Main);
     await AssertTopicSaved(home, thread, "first", updated, created: true);
+}
+
+async Task VerifyTopicGuidance(string home)
+{
+    string thread = MakeRollout(home);
+    string descriptionAtThreshold = string.Concat(Enumerable.Repeat("\U0001F680", 120));
+    string atThreshold = Topic(descriptionAtThreshold, "");
+    atThreshold += new string('x', NoticeThreshold - Encoding.UTF8.GetByteCount(atThreshold));
+    await AssertTopicSaved(home, thread, "at-threshold", atThreshold, created: true);
+    AssertTopics(await Query(home, thread, ["topics"]), ("at-threshold", descriptionAtThreshold));
+
+    const string MediumDescription = "Medium note";
+    const string LargeDescription = "Largest note";
+    string medium = Topic(MediumDescription, new string('x', 22_000));
+    string large = Topic(LargeDescription, new string('界', 8_000));
+    await AssertTopicSaved(home, thread, "a-medium", medium, created: true);
+    await AssertTopicSaved(home, thread, "z-large", large, created: true);
+
+    string longDescription = descriptionAtThreshold + "界";
+    string longDescriptionNote = Topic(longDescription, "Short body");
+    CliResult described = await Invoke(home, thread, ["write", "--note", "long-description"], longDescriptionNote);
+    string warning = described.Stderr.TrimEnd('\r', '\n');
+    Require(described.ExitCode == 0 && warning.StartsWith(
+        "Warning [topic_description]: Topic 'long-description' has 121 description characters.", StringComparison.Ordinal) &&
+        !warning.Contains('\n') && !warning.Contains('\r'),
+        $"Expected a description warning based on decoded Unicode characters, got exit {described.ExitCode}: {described.Stderr}");
+    AssertSaved(described.Stdout, longDescriptionNote, id: "long-description", action: "created");
+    AssertRead(await Query(home, thread, ["read", "--note", "long-description"]), longDescriptionNote);
+
+    string[] warnings = await ReadTopicWarnings(home, thread, ("a-medium", MediumDescription), ("at-threshold", descriptionAtThreshold),
+        ("long-description", longDescription), ("z-large", LargeDescription));
+    string largeItem = FormattableString.Invariant($"- 'z-large' ({Encoding.UTF8.GetByteCount(large) / 1024m:F2} KiB)");
+    string mediumItem = FormattableString.Invariant($"- 'a-medium' ({Encoding.UTF8.GetByteCount(medium) / 1024m:F2} KiB)");
+    Require(warnings.Any(line => line.StartsWith("Warning [note_size]:", StringComparison.Ordinal)) &&
+        warnings.Any(line => line.StartsWith("Warning [topic_description]:", StringComparison.Ordinal)) &&
+        warnings.Where(line => line.EndsWith(" KiB)", StringComparison.Ordinal)).SequenceEqual([largeItem, mediumItem]) &&
+        warnings.Where(line => line.EndsWith(" characters)", StringComparison.Ordinal)).SequenceEqual(["- 'long-description' (121 characters)"]),
+        $"Expected only oversized topics in descending byte order and the long description in stderr: {string.Join('\n', warnings)}");
 }
 
 async Task VerifyLegacyMain(string home)
@@ -544,6 +540,14 @@ static SqliteConnection OpenMemoryDatabase(string home)
 static string Topic(string description, string body, string newline = "\n") =>
     string.Join(newline, "---", $"description: {JsonSerializer.Serialize(description)}", "---", "", body);
 
+async Task<string[]> ReadTopicWarnings(string home, string thread, params (string Id, string Description)[] expected)
+{
+    CliResult result = await Invoke(home, thread, ["topics"], stdin: null);
+    Require(result.ExitCode == 0, $"Expected the topic directory to succeed, got exit {result.ExitCode}: {result.Stderr}");
+    AssertTopics(result.Stdout, expected);
+    return result.Stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+}
+
 static void AssertTopics(string markdown, params (string Id, string Description)[] expected)
 {
     string body = expected.Length == 0
@@ -553,10 +557,34 @@ static void AssertTopics(string markdown, params (string Id, string Description)
         "The topic directory did not return the expected Markdown with a single trailing newline.");
 }
 
-async Task AssertTopicSaved(string home, string thread, string id, string markdown, bool created, bool bom = false)
+Task AssertTopicSaved(string home, string thread, string id, string markdown, bool created, bool bom = false) =>
+    AssertNoteWritten(home, thread, id, bom ? $"\uFEFF{markdown}" : markdown, markdown, created ? "created" : "updated");
+
+async Task AssertNoteWritten(string home, string thread, string id, string input, string expected, string action)
 {
-    string result = await Query(home, thread, ["write", "--note", id], stdin: bom ? $"\uFEFF{markdown}" : markdown);
-    AssertSaved(result, markdown, id: id, action: created ? "created" : "updated");
+    CliResult result = await Invoke(home, thread, ["write", "--note", id], input);
+    AssertNoteSizeWarning(result, id, expected);
+    AssertSaved(result.Stdout, expected, id: id, action: action);
+}
+
+async Task AssertNoteRead(string home, string thread, string id, string expected)
+{
+    CliResult result = await Invoke(home, thread, ["read", "--note", id], stdin: null);
+    AssertNoteSizeWarning(result, id, expected, leadingLineFeed: !expected.EndsWith('\n'));
+    AssertRead(result.Stdout, expected);
+}
+
+async Task AssertOversizedWrite(string home, string thread, string id, string input)
+{
+    CliResult result = await Invoke(home, thread, ["write", "--note", id], input);
+    int bytes = Encoding.UTF8.GetByteCount(input);
+    string reportedSize = FormattableString.Invariant($"{bytes / 1024m:F2} KiB");
+    string error = result.Stderr.TrimEnd('\r', '\n');
+    Require(result.ExitCode == 1 && result.Stdout.Length == 0 &&
+        error.StartsWith("Failed [note_too_large]: ", StringComparison.Ordinal) &&
+        error.Contains(reportedSize, StringComparison.Ordinal) && error.Contains("32 KiB", StringComparison.Ordinal) &&
+        !error.Contains('\n') && !error.Contains('\r'),
+        $"Expected a note_too_large error for '{id}' at {reportedSize}, got exit {result.ExitCode}: {result.Stderr}");
 }
 
 async Task AssertMemoryError(string home, string thread, string[] arguments, string code, int status = 1, string? stdin = null)
@@ -591,26 +619,38 @@ static string MakeRollout(string home, string? parent = null, string timestamp =
 static void AssertRead(string result, string expected) =>
     Require(result == expected, "The read did not return exactly the selected thread's saved Markdown.");
 
-static void AssertSaved(string result, string expected, bool truncated = false, string id = "main", string action = "saved",
+static void AssertSaved(string result, string expected, string id = "main", string action = "saved",
     string? inheritance = null)
 {
     int expectedBytes = Encoding.UTF8.GetByteCount(expected);
     string receipt = FormattableString.Invariant($"Note '{id}' {action}. Stored size: {expectedBytes / 1024m:F2} KiB.");
-    if (truncated)
-        receipt += FormattableString.Invariant($" Input exceeded {Limit / 1024} KiB and was truncated.");
-    if (expectedBytes > NoticeThreshold)
-        receipt += FormattableString.Invariant(
-            $" Aim for {NoticeThreshold / 1024} KiB or less, with up to {WritingLimitKiB} KiB for essential details.");
     if (inheritance is not null)
         receipt += $" Note inheritance was unavailable: {inheritance}";
     Require(result == receipt + '\n', $"Unexpected single-line save receipt for note '{id}': {result}");
 }
 
-async Task<string> Query(string home, string thread, string[] arguments, string? stdin = null, int expectedExit = 0)
+static void AssertNoteSizeWarning(CliResult result, string id, string expected, bool leadingLineFeed = false)
+{
+    Require(result.ExitCode == 0, $"Expected success for note '{id}', got exit {result.ExitCode}: {result.Stderr}");
+    int bytes = Encoding.UTF8.GetByteCount(expected);
+    if (bytes <= NoticeThreshold)
+    {
+        Require(result.Stderr.Length == 0, $"Note '{id}' is within the guidance threshold: {result.Stderr}");
+        return;
+    }
+
+    string separator = leadingLineFeed ? "\n" : "";
+    string prefix = FormattableString.Invariant($"{separator}Warning [note_size]: Note '{id}' is {bytes / 1024m:F2} KiB.");
+    string warning = result.Stderr.TrimEnd('\r', '\n');
+    Require(warning.StartsWith(prefix, StringComparison.Ordinal) && warning.AsSpan(separator.Length).IndexOfAny('\r', '\n') < 0,
+        $"Expected a single size warning for note '{id}', got: {result.Stderr}");
+}
+
+async Task<string> Query(string home, string thread, string[] arguments, string? stdin = null)
 {
     CliResult result = await Invoke(home, thread, arguments, stdin);
-    Require(result.ExitCode == expectedExit && result.Stderr.Length == 0,
-        $"memory {string.Join(' ', arguments)} expected exit {expectedExit}, got {result.ExitCode}: {result.Stderr}");
+    Require(result.ExitCode == 0 && result.Stderr.Length == 0,
+        $"memory {string.Join(' ', arguments)} expected quiet success, got exit {result.ExitCode}: {result.Stderr}");
     return result.Stdout;
 }
 

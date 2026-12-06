@@ -32,7 +32,7 @@ A successful main read with empty output means no main note has been saved. Diag
 
 ## Save a checkpoint before a context reset
 
-Before resetting, [save changes](#maintain-notes) to the main note and relevant topics. Reuse notes that are already current.
+Before resetting, [save changes](#maintain-notes) to the main note and relevant topics. Reuse notes that are already current. If the reset is imminent, save the essential handoff first and record any remaining cleanup as a next step.
 
 ## Resume a saved topic
 
@@ -40,15 +40,29 @@ When returning to a subject without a reset, start with `memory topics`, then re
 
 ## Maintain notes
 
-Keep the active goal, open requests, decisions, constraints, verified progress, and next steps in the main note. Keep durable subject details in topics. Read before replacing a note and preserve relevant content, including paused work. Replace stale details and combine duplicates. Use rollout refs, search phrases, or report links for evidence.
+Keep the active goal, open requests, constraints, verified progress, still-relevant decisions, and next steps in the main note. Remove resolved items from open work and keep conclusions that still affect the task. Keep durable subject details in topics. Read before replacing a note and preserve relevant content, including paused work.
 
-Create a topic when no existing one fits. Use a successful `memory topics` listing to pick a short ID absent from it. Reserve `main` for the main note and give each topic a single-line `description` that says when to open it.
+For details recoverable from the repository, keep a file path with a heading or code symbol and why it matters. Add the commit SHA when the exact revision matters. Use rollout refs, search phrases, or report links for other evidence.
 
-`memory write --note ID` replaces the whole note. Reuse the note ID and any `--thread` or `--codex-home` selectors. Send the complete UTF-8 Markdown, including the topic header. Update the description when the scope changes. Capture clipped reads in full before editing. See [write and preview examples](references/manual.md#maintain-topic-notes).
+Use the `memory topics` directory to compare relevant topics by when they should be opened. Keep each `description` to one short line naming the situation or action that should prompt a read.
+
+- **Update** the matching topic in place. Revise its description when the situation has changed or is unclear.
+- **Create** a topic only for a distinct, recurring situation with durable details worth keeping. Use a short ID absent from a successful listing and reserve `main` for the main note.
+- **Merge** topics when they are used in the same or overlapping situations that one short description can cover. Keep an existing ID that still fits. Save and read back the merged note, update known references, then archive the redundant topics when authorized. Split a topic only when its parts serve distinct recurring situations.
+- **Archive** a fully obsolete or superseded topic when the task authorizes it and no open work or unique reusable details remain. Treat size and age as signals to review the topic. See [merge and archive steps](references/manual.md#merge-rename-or-archive-a-topic).
+
+`memory write --note ID` replaces the whole note. Reuse the note ID and any `--thread` or `--codex-home` selectors. Send the complete UTF-8 Markdown, including the topic header. Capture clipped reads in full before editing. See [write and preview examples](references/manual.md#maintain-topic-notes).
 
 On first access, an ordinary main-thread fork copies the notes still available from its creation time. A subagent starts with an empty set of notes.
 
-For `memory write`, exit `0` confirms a full save. Exit `3` confirms a truncated note was saved. Condense the complete original Markdown and retry that note. Keep receipts separate from the Markdown.
+### Condense growing notes
+
+Aim for 20 KiB or less per note. Treat 26 KiB as a writing budget for notes that need extra detail. Use `memory topics` to spot oversized topics in largest-first order and descriptions over 120 Unicode characters on stderr. Reads and writes also warn about oversized notes, and topic writes warn about long descriptions. Before the next write to a flagged note, condense oversized content toward 20 KiB and shorten any flagged description.
+
+- For `main`, condense completed work to key conclusions and topic IDs. Move durable details to the relevant topics, write and verify those topics, then replace `main`.
+- For a topic, replace stale details, combine duplicates, and reduce repeated evidence to references.
+
+A write above the 32 KiB limit fails with `note_too_large` and keeps the previous note. Use the complete draft and saved note to preserve relevant information, then condense and retry. Capture read Markdown and successful write receipts from stdout.
 
 ## Look up rollout history
 

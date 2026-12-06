@@ -83,12 +83,12 @@ internal static class PanelNotes
         using var connection = store.OpenRead();
         if (connection is null)
             return [];
-        using var command = TopicQuery(connection, thread, cutoff, "note_id, description, updated_us");
+        using var command = TopicQuery(connection, thread, cutoff, "note_id, description, updated_us, length(CAST(markdown AS BLOB))");
         command.CommandText += "\nORDER BY note_id";
         using var rows = command.ExecuteReader();
         List<TopicNotes.Entry> entries = [];
         while (rows.Read())
-            entries.Add(new(rows.GetString(0), rows.GetString(1), rows.GetInt64(2)));
+            entries.Add(new(rows.GetString(0), rows.GetString(1), rows.GetInt64(2), rows.GetInt64(3)));
         return entries;
     }
 

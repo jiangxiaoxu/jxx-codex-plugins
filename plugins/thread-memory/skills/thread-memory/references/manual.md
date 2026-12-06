@@ -19,15 +19,19 @@ Complete the [PowerShell setup](#powershell-setup) before running the examples.
 
 Follow the Skill to [save a checkpoint before a reset](../SKILL.md#save-a-checkpoint-before-a-context-reset), [resume after a reset](../SKILL.md#resume-after-a-context-reset), or [return to a saved topic](../SKILL.md#resume-a-saved-topic).
 
-Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
+Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. Use the Skill's [topic maintenance rules](../SKILL.md#maintain-notes) to choose the appropriate action. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
-List the current topics and choose an unused ID. `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. Topic IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
+When a repository file already contains the details, keep a reference and the reason to reopen it. A release handoff can say `Recheck the Native AOT commands in doc/thread-memory.md under Build and validate.` Pin a commit SHA for revision-specific evidence.
+
+List the current topics to find a match. For a new topic, choose an unused ID. `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. Topic IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
 ```powershell
 & $cli memory topics @target
 ```
 
-A topic header has one nonblank, single-line `description` that says when to open the note. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The header counts toward the whole topic's 32 KiB limit. Truncation preserves the header when it fits and shortens the description if the header itself exceeds the limit.
+On success, `memory topics` prints the directory to stdout and exits `0`. It reports topic IDs and sizes above 20 KiB on stderr, largest first, with guidance to condense or split them. It also lists IDs with descriptions over 120 Unicode characters. Stderr is quiet when neither warning applies.
+
+A topic header has one nonblank, single-line `description`. Name the situation or action that should prompt a read. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The 32 KiB limit counts all UTF-8 Markdown bytes, including the topic header and every line ending, even at the end. For `main`, trailing CR and LF are removed before counting and saving.
 
 Replace `<unused-topic-id>` with the ID you chose.
 
@@ -36,7 +40,7 @@ $newId = '<unused-topic-id>'
 if ($newId -eq 'main') { throw 'The ID main is reserved for the main note.' }
 $topic = @'
 ---
-description: "ComfyUI output folders, filename prefixes, and explicit subdirectories"
+description: "Read when starting a ComfyUI run or diagnosing misplaced output files."
 ---
 
 Keep ordinary output in the root folder. Record any change to this rule here.
@@ -45,13 +49,19 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 & $cli memory read @target --note $newId
 ```
 
-The write receipt reports the note ID and stored size in KiB. Exit `0` means the full note was saved. Exit `3` means the note was shortened to fit the 32 KiB limit and saved. Condense the original and retry. See [how to forward the write exit code](#forward-a-write-exit-code) from a script.
+A successful write returns a receipt on stdout with the note ID and stored size in KiB. A successful read returns the complete stored Markdown on stdout, including the topic header. Reading an unsaved main note succeeds with empty stdout. A missing topic fails with `note_not_found`.
 
-A read returns the complete stored Markdown, including the topic header. Reading an unsaved main note succeeds with empty stdout. A missing topic fails with `note_not_found`. Writes reject blank input.
+Successful reads and writes exit `0` and print a size warning to stderr when the note exceeds 20 KiB of UTF-8 Markdown. A successful topic write also warns on stderr if its decoded description exceeds 120 Unicode characters. The threshold is advisory and the full description is saved. Keep stderr separate when capturing the Markdown or receipt. In PowerShell, `2>&1` merges diagnostics into the captured result.
 
-Use `memory delete ID` for an authorized deletion. It archives the topic and removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
+Writes reject blank input. A write over 32 KiB exits `1`, prints `Failed [note_too_large]` with the submitted size and limit to stderr, and keeps the previous saved note. Stdout is empty. Use the complete draft and saved note to [condense the note](../SKILL.md#condense-growing-notes) before retrying. See [how to forward the write exit code](#forward-a-write-exit-code) from a script.
 
-Use distinct source and destination IDs. Read the complete source. For a rename, choose an unused destination ID. For a merge, read the destination and preserve the relevant content of both notes. Write and verify the complete destination, update any handwritten references, then archive the source with `memory delete ID`.
+### Merge, rename, or archive a topic
+
+For a merge, keep an existing destination ID whose description can cover the combined use. Read both notes in full and preserve open work and unique reusable details. For a rename, read the complete source and choose an unused destination ID. Reuse the same `@target` selectors for the source read, destination write and read-back, and archive so all operations use the same thread and Codex home.
+
+Write the complete destination with a description that says when to open it, then read it back and verify the retained content. Update known references, including any in the main note or related topics. When authorized, archive the redundant source with `& $cli memory delete $sourceId @target`, where `$sourceId` is the redundant topic ID.
+
+Before retiring an obsolete or superseded topic, read it in full. Make sure no open work or unique reusable details remain and address known references. For an authorized archive, use `memory delete` with the same topic ID and `@target` used for the read. Archiving removes the topic from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
 ### Inspect a topic body
 
@@ -66,7 +76,7 @@ $bodyLines = @($topicLines | Select-Object -Skip 3)
 $bodyLines
 ```
 
-In the same shell, write the complete note with the same selectors. Preserve its header and update `description` if the topic's scope changes.
+In the same shell, write the complete note with the same selectors. Preserve its header and update `description` if the situations that call for the note change.
 
 ```powershell
 $updatedBody = $bodyLines + @('', 'Check whether existing presets need the new output prefix.')

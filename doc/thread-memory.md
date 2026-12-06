@@ -31,8 +31,8 @@ The recovery example prints the topic directory, a blank line, and the saved mai
 ```markdown
 ## Topic notes
 
-- `note-lifecycle` — Note edits, archives, and fork inheritance
-- `release-and-updates` — Release history and client updates
+- `note-lifecycle` — Read when editing or archiving a note or checking what a fork inherits.
+- `release-and-updates` — Read when preparing a release or checking whether a client picked up an update.
 
 # Current checkpoint
 
@@ -41,9 +41,13 @@ The recovery example prints the topic directory, a blank line, and the saved mai
 
 Thread notes persist across context resets and rollback. After a rollback, check saved decisions against the current conversation. Each write replaces one whole note. The main-note CLI checks the revision it loaded during that write. Separate reads and writes by multiple editors can overwrite intervening edits.
 
-Commands default to `CODEX_THREAD_ID`. Both `memory read` and `memory write` require `--note`. Use `--note main` for the main note, which takes ordinary Markdown. `memory topics` writes `## Topic notes`, then a blank line and one bullet per topic. When empty, it writes `No topic notes.` immediately below the heading. The directory ends with one newline. Use `memory read --note ID` before updating a topic with `memory write --note ID`. A write replaces the whole note with UTF-8 Markdown from stdin. Keep the same note ID, thread, and Codex home, and preserve still-relevant text and the topic's `description` header. If a successful topic listing shows no match for durable details, choose an ID absent from the listing and distinct from `main`. See the [topic workflow](../plugins/thread-memory/skills/thread-memory/references/manual.md#maintain-topic-notes).
+Commands default to `CODEX_THREAD_ID`. Both `memory read` and `memory write` require `--note`. Use `--note main` for the main note, which takes ordinary Markdown. `memory topics` writes `## Topic notes`, then a blank line and one bullet per topic. When empty, it writes `No topic notes.` immediately below the heading. The directory ends with one newline. A write replaces the whole note with UTF-8 Markdown from stdin. See the Skill's [note maintenance rules](../plugins/thread-memory/skills/thread-memory/SKILL.md#maintain-notes) for when to update, create, merge, split, or archive a topic and the [user manual](../plugins/thread-memory/skills/thread-memory/references/manual.md#maintain-topic-notes) for command examples.
 
-`memory read` writes the stored UTF-8 Markdown without adding a line ending. Reading the main note of a known thread succeeds with empty stdout when it has yet to be saved. A missing topic returns `note_not_found`. `memory write` rejects blank input. Main and topic notes over 32 KiB are truncated at a UTF-8 character boundary. Topic notes preserve their header when it fits and shorten the description if the header exceeds the limit. The stored note includes `[Summary truncated]` when there is room after its header. Exit `0` means the submitted note was saved in full. Exit `3` means the truncated note is already stored. Both return a one-line stdout receipt with the note ID and stored size in KiB to two decimal places, including size guidance above 20 KiB. A full local main write can also report unavailable fork inheritance in its receipt. Memory failures print `Failed [code]: message` on stderr and exit nonzero.
+On success, `memory topics` returns the directory on stdout and exits `0`. When needed, stderr summarizes topics above 20 KiB by ID and size in KiB, largest first, with guidance to condense or split them. It also flags descriptions over 120 Unicode characters. Use a short, single-line description that says when to open the topic. The 120-character threshold is advisory.
+
+`memory read` writes the stored UTF-8 Markdown to stdout without adding a line ending. Reading the main note of a known thread succeeds with empty stdout when it has yet to be saved. A missing topic returns `note_not_found`. A successful `memory write` returns a one-line stdout receipt with the note ID and stored size in KiB to two decimal places. A local main write can also report unavailable fork inheritance in its receipt. Successful reads and writes exit `0` and report notes above 20 KiB on stderr. Topic writes also warn on stderr about descriptions over 120 Unicode characters and save them in full.
+
+`memory write` rejects blank input. For topics, the 32 KiB limit counts every UTF-8 Markdown byte, including the header and trailing line endings. For `main`, trailing CR and LF are removed before counting and saving. Use the [PowerShell UTF-8 byte examples](../plugins/thread-memory/skills/thread-memory/references/manual.md#maintain-topic-notes) to send the complete Markdown. Oversized writes fail with `note_too_large`, exit `1`, and keep the previous saved note. The failure reports the submitted size and the limit on stderr and leaves stdout empty. See the Skill's [note compression workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#condense-growing-notes).
 
 `memory delete ID` archives the topic and immediately removes it from the selected thread's directory and current reads. Its saved revisions remain in SQLite for fork snapshots until deleted-thread cleanup clears the source data. There is no restore action. Writing to the same ID creates a new topic.
 
@@ -138,8 +142,7 @@ Rollout query errors write one compact UTF-8 JSON line to stderr with an `error`
 | --- | --- |
 | `0` | Success, including an empty result. [Media exports](#attachment-lookup-and-export) can report rejected or failed IDs even with exit code `0`. |
 | `2` | `invalid_arguments`, such as a malformed option value. |
-| `1` | `invalid_input`, `invalid_rollout`, `not_found`, `permission_denied`, `output_exists`, `io_error`, or `runtime_error`. |
-| `3` | `memory write` saved a truncated main or topic note and printed its receipt to stdout. Condense the complete original Markdown and retry that note. |
+| `1` | `invalid_input`, `invalid_rollout`, `not_found`, `permission_denied`, `output_exists`, `io_error`, `runtime_error`, or a rejected oversized note (`note_too_large`). |
 | `130` | `interrupted` on Ctrl+C. |
 | `141` | The downstream pipe closed. This exit is quiet. |
 

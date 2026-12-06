@@ -59,13 +59,16 @@ internal static class CliHelp
         string noteLimit = Program.MaxNoteBytes.ToString("N0", CultureInfo.InvariantCulture);
         var (details, example) = action switch
         {
-            "topics" => ("""
-                List the selected thread's topic IDs and descriptions in a Markdown list.
+            "topics" => ($"""
+                List the selected thread's topic IDs and descriptions in a Markdown list on stdout.
                 Find relevant topics by description. Open each with Thread-Memory memory read --note ID.
+                Notes over {Program.NoteNoticeThresholdKiB} KiB and descriptions over {Program.TopicDescriptionNoticeCharacters} characters
+                produce warnings on stderr. A successful listing exits 0.
                 An empty directory displays No topic notes. Read the main note with memory read --note main.
                 """, "Thread-Memory memory topics"),
-            "read" => ("""
+            "read" => ($"""
                 Write only the saved UTF-8 Markdown to stdout, without adding a newline.
+                Notes over {Program.NoteNoticeThresholdKiB} KiB produce a size warning on stderr. A successful read exits 0.
                 With --note main, a known thread with no main note returns empty stdout and exit code 0.
                 Find topic IDs and descriptions with memory topics. An unknown topic ID fails with note_not_found.
                 Capture a successful topic read as $topicLines. To view only the body,
@@ -76,20 +79,23 @@ internal static class CliHelp
                 Create or replace the whole note with UTF-8 Markdown from stdin. Blank input fails.
                 Use --note main for the main note. To update a topic, read it first and reuse its --note ID.
                 Keep the topic header and send the full updated Markdown.
-                The note limit is {noteLimit} UTF-8 bytes. Exit 0 means the note was saved in full.
-                Exit 3 means a truncated note was saved. Condense the original Markdown and retry this note.
+                The note limit is {noteLimit} UTF-8 bytes. An oversized write fails with note_too_large
+                and leaves the previous note intact. Condense or split the input and retry.
                 A topic starts with three lines:
 
                   ---
-                  description: "Output filenames and directories"
+                  description: "Read when setting output filenames or diagnosing misplaced files."
                   ---
 
                 A description must be nonblank and single-line, even after decoding JSON escapes in quotes.
-                The header counts toward the limit. A description too large for the header is shortened.
+                Use one brief sentence that says when to open the topic.
+                The topic header and line endings count toward the limit.
                 Topic IDs are 1 to 64 lowercase ASCII letters, digits, or hyphens. Start and end with a letter or digit.
-                The ID main selects the main note. The one-line receipt shows the note ID and stored size in KiB.
+                The ID main selects the main note. A successful write exits 0 and prints a one-line receipt
+                to stdout with the note ID and stored size in KiB.
                 Topic receipts distinguish creation from update.
-                Writes over {Program.NoteNoticeThresholdKiB} KiB also include size guidance. This notice alone leaves the exit code at 0.
+                Writes over {Program.NoteNoticeThresholdKiB} KiB also emit size guidance on stderr.
+                Topic descriptions over {Program.TopicDescriptionNoticeCharacters} characters emit a separate warning on stderr.
                 The file examples use PowerShell 7.4 or later to send the existing UTF-8 bytes.
                 """, "Get-Content -AsByteStream -Raw .\\main.md | Thread-Memory memory write --note main" +
                     "\n         Get-Content -AsByteStream -Raw .\\topic.md | Thread-Memory memory write --note output-layout"),
@@ -101,7 +107,7 @@ internal static class CliHelp
             _ => ("""
                 topics    List the selected thread's other notes (topic notes) with IDs and descriptions.
                 read      Read the note selected by --note ID.
-                write     Create or replace the note selected by --note ID. Exit 3 means it was saved with truncation.
+                write     Create or replace the note selected by --note ID. Oversized input is rejected.
                 delete    Archive a topic by ID and remove it from current notes.
 
                 Read and write require --note ID. Use main for the main note, or choose a topic by
