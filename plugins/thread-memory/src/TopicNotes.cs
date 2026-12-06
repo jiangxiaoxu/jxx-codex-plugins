@@ -8,7 +8,7 @@ internal static class TopicNotes
 {
     internal const int MaxNoteBytes = 32 * 1024;
 
-    internal sealed record Entry(string Id, string Description, long UpdatedUs);
+    internal sealed record Entry(string Id, string Description, long UpdatedUs, long SizeBytes);
 
     internal sealed record TopicNote(string Id, string Description, string Markdown, long UpdatedUs, long Revision = 0)
     {
@@ -33,7 +33,8 @@ internal static class TopicNotes
 
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT note_id, description, updated_us FROM topic_revisions WHERE archived = 0 AND revision IN (
+            SELECT note_id, description, updated_us, length(CAST(markdown AS BLOB))
+            FROM topic_revisions WHERE archived = 0 AND revision IN (
                 SELECT MAX(revision) FROM topic_revisions WHERE thread_id = $thread GROUP BY note_id
             ) ORDER BY note_id
             """;
@@ -41,7 +42,7 @@ internal static class TopicNotes
         using var rows = command.ExecuteReader();
         List<Entry> entries = [];
         while (rows.Read())
-            entries.Add(new(rows.GetString(0), rows.GetString(1), rows.GetInt64(2)));
+            entries.Add(new(rows.GetString(0), rows.GetString(1), rows.GetInt64(2), rows.GetInt64(3)));
         return entries;
     }
 

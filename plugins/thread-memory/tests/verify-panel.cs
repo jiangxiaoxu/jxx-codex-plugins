@@ -452,22 +452,31 @@ static async Task VerifyTopicNotes(string home, string panel, string cli)
 
     const string largeDescription = "Paths, \"输出目录\"";
     const string largePrefix = "# Large topic\n\n  <tag>&正文</tag>";
-    string largeBody = largePrefix + "\n\n" + new string('界', 12_000);
+    string largeBody = largePrefix + "\n\n" + new string('界', 7_500);
     string largeHeader = $"---\ndescription: {JsonSerializer.Serialize(largeDescription)}\n---\n";
-    var write = await InvokeCli(cli, home, thread, largeHeader + largeBody, "memory", "write", "--note", secondId);
-    Check(write.ExitCode == 3 && write.Stdout.Length > 0 && write.Stderr.Length == 0,
-        $"Expected a saved truncated topic, got CLI exit {write.ExitCode}: {write.Stderr}");
-    string saved = await RunCli(cli, home, thread, null, "memory", "read", "--note", secondId);
+    string saved = largeHeader + largeBody;
+    var write = await InvokeCli(cli, home, thread, saved, "memory", "write", "--note", secondId);
+    string sizeWarning = $"Warning [note_size]: Note '{secondId}' is ";
+    Check(write.ExitCode == 0 && write.Stdout.StartsWith($"Note '{secondId}' updated. Stored size: ", StringComparison.Ordinal)
+        && write.Stderr.StartsWith(sizeWarning, StringComparison.Ordinal),
+        $"Expected the large topic to save with a size warning, got CLI exit {write.ExitCode}: {write.Stderr}");
+    var largeRead = await InvokeCli(cli, home, thread, null, "memory", "read", "--note", secondId);
+    Check(largeRead.ExitCode == 0 && largeRead.Stdout == saved && largeRead.Stderr.StartsWith("\n" + sizeWarning, StringComparison.Ordinal),
+        $"Expected the full large topic with a size warning, got CLI exit {largeRead.ExitCode}: {largeRead.Stderr}");
+
+    var rejected = await InvokeCli(cli, home, thread, $"---\ndescription: Oversized replacement\n---\n{largeBody}{largeBody}",
+        "memory", "write", "--note", secondId);
+    Check(rejected.ExitCode == 1 && rejected.Stdout.Length == 0
+        && rejected.Stderr.StartsWith("Failed [note_too_large]: ", StringComparison.Ordinal),
+        $"Expected the oversized replacement to be rejected, got CLI exit {rejected.ExitCode}: {rejected.Stderr}");
     var largeTopic = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = secondId });
     var largeEntry = (await mcp.Tool("handoff_topics", new { thread_id = thread }))
         .GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetString() == secondId);
     Check(largeEntry.GetProperty("description").GetString() == largeDescription
         && largeTopic.GetProperty("description").GetString() == largeDescription
-        && saved.StartsWith(largeHeader + largePrefix, StringComparison.Ordinal)
-        && saved.Contains("[Summary truncated]", StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(saved) <= 32 * 1024
         && largeTopic.GetProperty("markdown").GetString() == saved
-        && largeTopic.GetProperty("body").GetString() == saved[largeHeader.Length..],
-        "A truncated topic must stay discoverable and preserve its description, saved Markdown, and body in the panel.");
+        && largeTopic.GetProperty("body").GetString() == largeBody,
+        "A rejected replacement must leave the previous topic, including its description, Markdown, and body, visible in the panel.");
     await RunCli(cli, home, other, null, "memory", "delete", firstId);
     var otherSelected = await mcp.Tool("handoff_list", new { selected_thread_id = other });
     Check(otherSelected.GetProperty("selected_available").GetBoolean()
