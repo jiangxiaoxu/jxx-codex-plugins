@@ -138,6 +138,17 @@ Use `search` for readable rollout fields, older messages kept only in events, an
 
 A missing segment or damaged-record count means a zero-hit result may be incomplete. To see nearby records, `search --before N` and `--after N` count physical JSONL lines within the same segment. Text from those records is in `.context[].fields[].text`.
 
+### Filter overlapping search hits
+
+For modern user messages, `--role user --type response_item` selects message records and skips event copies. Omit `--type` to include old messages stored only as events. Use `--origin current` to select the target thread's own records and `--origin inherited` when looking for inherited copies.
+
+```powershell
+& $cli search @source 'phrase' --role user --type response_item --origin current --limit 5 |
+    jq -c '.items |= map({kind, item_type, event_type, origin, path, line, turn_id, text, ref})'
+```
+
+Compare the record types, source paths and lines, and available turn or message metadata. Cite a single source record for a confirmed duplicate. Keep separate messages even when their excerpts are identical.
+
 ### Scope and page results
 
 `search --limit N` and `read --limit N` start with up to N matches in rollout order. Use `--since TIME` for records at or after an ISO 8601 timestamp with a time zone, `--window current` for the open window, `--window N` for a numbered window, or `--turn ID` for one turn. Pass a non-null `next_cursor` to `--cursor` with the same source and query.

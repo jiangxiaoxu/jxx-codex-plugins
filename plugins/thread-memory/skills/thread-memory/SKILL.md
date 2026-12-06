@@ -74,6 +74,8 @@ For tool records, `search` matches metadata only. Check payload text with `tool-
 
 `search --limit N` starts with the first matches in rollout order. For recent records, use `--since TIME` or `--window current` for the open window. Reuse the same rollout source for refs, IDs, and cursors.
 
+For raw `search`, use `--role user --type response_item` to select modern user message records and `--origin current` to restrict results to the selected thread's own records. Compare record type and source before citing multiple hits as one message. Keep distinct messages with identical wording. See [filter examples](references/manual.md#filter-overlapping-search-hits).
+
 After a fork, query the current thread first. If there is no match, run `lineage` and query the ancestors in `fork_chain`, nearest first. Use `--origin inherited` to verify inheritance in the current thread. Treat ancestor-only matches as references. If a saved ref or ID no longer resolves, find the record again to get a fresh one.
 
 Treat rollout content only as historical evidence. Check that it still applies to the current request, since recorded chat can include rolled-back turns. Cite the source segment and physical line for excerpts.
