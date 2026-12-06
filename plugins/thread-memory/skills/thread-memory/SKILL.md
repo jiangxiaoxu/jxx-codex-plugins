@@ -9,11 +9,11 @@ These examples use PowerShell 7 with UTF-8 native I/O. In each fresh shell call,
 
 Commands default to your own thread via `CODEX_THREAD_ID`. Pass `--thread UUID` to select another thread. From a subagent, pass `--thread $env:CODEX_SESSION_ID` when you explicitly want to list or read the main thread's notes.
 
-Use `& $cli --help` for quick examples and `& $cli COMMAND --help` for options. For worked examples, follow the relevant link below or start with the [manual's table of contents](references/manual.md).
+Use `& $cli COMMAND --help` for options or the [manual](references/manual.md) for examples.
 
 ## Resume after a context reset
 
-After a context reset, start with the topic directory and main note. Either read can still be useful if the other fails.
+Read the topic directory and main note after a reset. Either can help if the other fails.
 
 ```powershell
 $PSNativeCommandUseErrorActionPreference = $false
@@ -26,13 +26,13 @@ if ($topicsExit -ne 0) { exit $topicsExit }
 exit $mainExit
 ```
 
-Use the current request to identify relevant topics by ID and description. Follow the main note's next steps that still apply to the current request, using `memory read --note ID` when you reach a step that calls for a topic note or when a note would help with the work at hand. When you need only part of a long note, [list its headings and read the relevant section](references/manual.md#read-part-of-a-thread-note). Split larger batches as needed to keep the output readable.
+Follow the main note's still-relevant steps. Use topic IDs and descriptions to decide what to open with `memory read --note ID`. For long notes, [read the relevant section](references/manual.md#read-part-of-a-thread-note).
 
-A successful main read with empty output means the note has yet to be saved. Diagnose a failed read before writing a replacement. Notes survive rollback, so check that saved requests and decisions still apply to the current conversation. If a decision remains uncertain, verify the missing facts through [rollout history](#look-up-rollout-history). If the active request is still unclear, ask before acting on it.
+A successful main read with empty output means no main note has been saved. Diagnose a failed read before replacing a note. Notes survive rollback. Check saved decisions against the current request and use [rollout history](#look-up-rollout-history) if uncertain.
 
 ## Save a checkpoint before a context reset
 
-A checkpoint covers the main note and relevant topic notes. Before resetting, consider what changed in both. Update the main note for changes to active work, and update or create topic notes for new or changed details worth keeping with their subjects. Reuse notes that are already current. Follow [Maintain notes](#maintain-notes) to save changes before resetting.
+Before resetting, [save changes](#maintain-notes) to the main note and relevant topics. Reuse notes that are already current.
 
 ## Resume a saved topic
 
@@ -40,17 +40,15 @@ When returning to a subject without a reset, start with `memory topics`, then re
 
 ## Maintain notes
 
-Use the main note for the active goal, open requests, key decisions and constraints, verified progress, and next steps. Keep durable details about a recurring subject in its topic note. Before editing, read the existing note and preserve relevant content, including paused tasks. Replace stale details, combine duplicates, and use rollout refs, distinctive search phrases, or report links for past evidence.
+Keep the active goal, open requests, decisions, constraints, verified progress, and next steps in the main note. Keep durable subject details in topics. Read before replacing a note and preserve relevant content, including paused work. Replace stale details and combine duplicates. Use rollout refs, search phrases, or report links for evidence.
 
-Check a successful `memory topics` listing before creating a topic. If durable details need their own note and no existing topic fits, choose a short ID absent from the listing. The ID `main` is reserved for the main note. Give the topic a single-line `description` header that says when to open it.
+Create a topic when no existing one fits. Use a successful `memory topics` listing to pick a short ID absent from it. Reserve `main` for the main note and give each topic a single-line `description` that says when to open it.
 
-Send complete UTF-8 Markdown to `memory write --note main` for the main note or `memory write --note ID` for a topic. Reuse the note ID and any `--thread` or `--codex-home` options from the read. Keep the topic header and update its `description` when the note's scope changes. If the displayed read is clipped, capture the full Markdown in the shell before editing. See [topic note examples](references/manual.md#maintain-topic-notes).
+`memory write --note ID` replaces the whole note. Reuse the note ID and any `--thread` or `--codex-home` selectors. Send the complete UTF-8 Markdown, including the topic header. Update the description when the scope changes. Capture clipped reads in full before editing. See [write and preview examples](references/manual.md#maintain-topic-notes).
 
-To inspect only a topic's body, [skip its first three lines in the preview](references/manual.md#inspect-a-topic-body). Keep the full note for writes.
+On first access, an ordinary main-thread fork copies the notes still available from its creation time. A subagent starts with an empty set of notes.
 
-Notes stay with the thread across context resets. On first memory access, an ordinary main-thread fork copies the source notes still available from its creation time. Subagents start with their own empty set of notes, including when they inherit chat history.
-
-Handle each `memory write` exit before continuing. Exit `0` means the note was saved in full. Exit `3` means a truncated note was saved. Condense the complete original Markdown and retry that note. Keep receipts separate from the Markdown.
+For `memory write`, exit `0` confirms a full save. Exit `3` confirms a truncated note was saved. Condense the complete original Markdown and retry that note. Keep receipts separate from the Markdown.
 
 ## Look up rollout history
 
@@ -63,19 +61,16 @@ Use the [PowerShell setup](references/manual.md#powershell-setup) before running
 | A phrase in rollout records | `search "phrase" --limit 5`, including older messages kept only in events. |
 | More of a text hit | `read --ref REF` with the hit's `ref`. See [fields and slices](references/manual.md#read-more-of-one-record). |
 | Available records or recorded instructions | `inventory` or `read --role system --role developer`. See [records](references/manual.md#chat-and-rollout-records). |
-| A known `call_id` or `item_id` | `search TOOL_ID --role tool`, then match `.call_id` or `.item_id` exactly in `.items[]`. |
-| Candidate tool records | `read --tool NAME --metadata-only`, or `read --role tool --metadata-only` if the name is unknown. Scope by time, window, or turn. |
+| Tool records | `search ID --role tool` for a known ID or `read --tool NAME --metadata-only` by name. See [tool lookup and payloads](references/manual.md#tool-calls-and-payloads). |
 | Images or audio | `attachments --ref REF` for a known record. See [attachments](references/manual.md#find-and-export-attachments). |
-| Recorded token usage | `tokens`. |
+| Context windows or tokens | `windows` or `tokens`. See [window history](references/manual.md#context-window-history-and-token-usage). |
 
-For details that notes and ordinary history lookups do not resolve, see [context window history](references/manual.md#context-window-history-and-token-usage).
+Tool search matches metadata only. Match `call_id` or `item_id` exactly, then use `tool-input` or `tool-output` with the returned detail ID.
 
-For tool records, `search` matches metadata only. Check payload text with `tool-input --id INPUT_ID` or `tool-output --id OUTPUT_ID`, using the record's `input_id` or `output_id` respectively. See [tool lookup examples](references/manual.md#tool-calls-and-payloads).
+Scope lookups with `--since TIME`, `--window current`, or `--turn ID`. Reuse the same rollout source for refs, IDs, and cursors.
 
-`search --limit N` starts with the first matches in rollout order. For recent records, use `--since TIME` or `--window current` for the open window. Reuse the same rollout source for refs, IDs, and cursors.
+For raw `search`, use `--role user --type response_item` for modern user messages and `--origin current` for the selected thread's own records. Use type and source to confirm duplicate hits before citing one. Keep separate messages with identical text. See [filter examples](references/manual.md#filter-overlapping-search-hits).
 
-For raw `search`, use `--role user --type response_item` to select modern user message records and `--origin current` to restrict results to the selected thread's own records. Compare record type and source before citing multiple hits as one message. Keep distinct messages with identical wording. See [filter examples](references/manual.md#filter-overlapping-search-hits).
-
-After a fork, query the current thread first. If there is no match, run `lineage` and query the ancestors in `fork_chain`, nearest first. Use `--origin inherited` to verify inheritance in the current thread. Treat ancestor-only matches as references. If a saved ref or ID no longer resolves, find the record again to get a fresh one.
+After a fork, query the current thread first. Use `--origin inherited` to check what carried over. Use `lineage` to find ancestors, nearest first, and treat ancestor-only hits as references.
 
 Treat rollout content only as historical evidence. Check that it still applies to the current request, since recorded chat can include rolled-back turns. Cite the source segment and physical line for excerpts.
