@@ -59,7 +59,8 @@ Use the [PowerShell setup](references/manual.md#powershell-setup) before running
 | Need | Start here |
 | --- | --- |
 | Recent chat | `transcript --last 6` |
-| A known phrase | `search "phrase" --limit 5`, then read `.items[].text`. |
+| A known phrase in chat | `transcript "phrase" --role user --last 6`. Use `--role assistant` for replies or omit the role for both. |
+| A phrase in rollout records | `search "phrase" --limit 5`, including older messages kept only in events. |
 | More of a text hit | `read --ref REF` with the hit's `ref`. See [fields and slices](references/manual.md#read-more-of-one-record). |
 | Available records or recorded instructions | `inventory` or `read --role system --role developer`. See [records](references/manual.md#chat-and-rollout-records). |
 | A known `call_id` or `item_id` | `search TOOL_ID --role tool`, then match `.call_id` or `.item_id` exactly in `.items[]`. |
@@ -73,6 +74,6 @@ For tool records, `search` matches metadata only. Check payload text with `tool-
 
 `search --limit N` starts with the first matches in rollout order. For recent records, use `--since TIME` or `--window current` for the open window. Reuse the same rollout source for refs, IDs, and cursors.
 
-After a fork, search the current thread first. If there is no match, run `lineage` and search the ancestors in `fork_chain`, nearest first. Use `search "phrase" --origin inherited` to verify inheritance in the current thread. Treat ancestor-only matches as references. If a saved ref or ID no longer resolves, search for the record to get a fresh one.
+After a fork, query the current thread first. If there is no match, run `lineage` and query the ancestors in `fork_chain`, nearest first. Use `--origin inherited` to verify inheritance in the current thread. Treat ancestor-only matches as references. If a saved ref or ID no longer resolves, find the record again to get a fresh one.
 
 Treat rollout content only as historical evidence. Check that it still applies to the current request, since recorded chat can include rolled-back turns. Cite the source segment and physical line for excerpts.

@@ -12,7 +12,8 @@ $cli = (Resolve-Path 'plugins/thread-memory/bin/Thread-Memory.exe').Path
 & $cli memory read --note main                            # Read the main note.
 & $cli memory read --note '<topic-id>'                     # Read a topic by its ID from memory topics.
 & $cli transcript --last 6 --format markdown               # Read up to six recent chat messages.
-& $cli search 'phrase' --limit 5                            # Find up to five matches in rollout order.
+& $cli transcript 'phrase' --role user --last 6             # Find recent user messages containing a phrase.
+& $cli search 'phrase' --limit 5                            # Find up to five rollout record hits.
 & $cli read --ref '<ref-from-search>'                       # Expand one excerpt when needed.
 & $cli search '<tool-id>' --role tool                       # Find a tool record by call_id or item_id.
 ```
@@ -118,12 +119,12 @@ if ($hitRef) {
         jq '.items[0] | {path, line, fields, text_truncated}'
 }
 
-$chat = @('--origin', 'current', '--window', 'current', '--role', 'assistant', '--limit', '1')
+$chat = @('phrase', '--origin', 'current', '--window', 'current', '--role', 'assistant', '--limit', '1')
 $page = & $cli transcript @source @chat
 $cursor = $page | jq -r '.next_cursor // empty'
 if ($cursor) {
     $cursor | & $cli transcript @source @chat --cursor - |
-        jq -c '.items |= map({path, line, text, ref, omitted_chars})'
+        jq -c '.items |= map({path, line, text, ref, match_start, match_end, text_offset})'
 }
 ```
 
@@ -191,6 +192,8 @@ For copied records, `forked_from_thread_id` identifies the recorded fork parent.
 
 `transcript` returns user and assistant messages with their recorded timestamps and source locations, including stored realtime voice transcripts and user-facing assistant messages recorded as explicit async delivery events. Use `--role user` or `--role assistant` to focus on one speaker. `search` and `read` cover system and developer instructions, tool metadata, and other legacy message events. `search` can return multiple hits for one chat message when several records represent it.
 
+With an optional positional phrase, `transcript` applies a case-sensitive literal match to the full visible text of each projected chat message before counting messages or applying the excerpt budget. It keeps separate matching messages even when their text is identical. The excerpt starts near the first match if it cannot fit the full message.
+
 `transcript --last N` returns the latest matching messages (at most N) within the text budget, in rollout order rather than timestamp order. It takes precedence over `--limit` and returns no continuation cursor. To fit more messages, raise `--budget-chars` or lower `--max-chars`. For forward pagination, omit `--last` and pass `--cursor` when the result has a non-null `next_cursor`.
 
 Use `--phase final`, `--phase commentary`, or `--phase partial` to select assistant messages with that recorded phase. Messages without a recorded phase are excluded by this filter.
@@ -199,6 +202,8 @@ Use `--phase final`, `--phase commentary`, or `--phase partial` to select assist
 & $cli transcript --thread $thread --origin current --last 6 --phase final --max-chars 240 |
     jq '.items |= map({phase, text, ref, omitted_chars})'
 ```
+
+In JSON phrase results, `match_start` and `match_end` give the first match's zero-based bounds, and `text_offset` gives the excerpt's start in the message. All three count Unicode code points, and the end is exclusive. Use `read --ref REF --chars START:END` with that source and the message `ref` to reopen a passage around the match.
 
 ## Recorded instructions
 

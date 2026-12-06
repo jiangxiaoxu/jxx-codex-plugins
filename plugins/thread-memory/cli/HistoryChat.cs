@@ -11,6 +11,7 @@ internal static partial class HistoryChat
 {
     public static JsonObject Run(CliOptions args, HistorySource source)
     {
+        string? keyword = args.Pattern;
         string? cursor = args.One("--cursor");
         int? last = args.Has("--last") ? args.Integer("--last", 0, minimum: 1) : null;
         string? phase = args.One("--phase") switch
@@ -28,7 +29,7 @@ internal static partial class HistoryChat
         int remaining = args.Integer("--budget-chars", 4000, minimum: 1);
         int previewLimit = Math.Min(args.Integer("--max-chars", 1000, minimum: 1), remaining);
         if (last.HasValue && source.TryTailRows(
-                rows => ReadTail(rows, user, assistant, phase, limit, remaining, previewLimit), out var tail))
+                rows => ReadTail(rows, SelectMessage, limit, remaining, previewLimit), out var tail))
             return tail!;
 
         var page = new Queue<(JsonObject Message, string Cursor, int Chars)>();
@@ -42,7 +43,7 @@ internal static partial class HistoryChat
                 continue;
             }
 
-            var message = Project(row, user, assistant, phase, out _);
+            var message = SelectMessage(row);
             if (message is null)
                 continue;
             string body = message["text"]!.GetValue<string>();
@@ -70,15 +71,31 @@ internal static partial class HistoryChat
             ["items"] = new JsonArray(page.Select(entry => (JsonNode)entry.Message).ToArray()),
             ["next_cursor"] = next,
         };
+
+        JsonObject? SelectMessage(HistoryRow row)
+        {
+            var message = Project(row, user, assistant, phase, out _);
+            if (message is null || keyword is null)
+                return message;
+
+            string body = message["text"]!.GetValue<string>();
+            int index = body.IndexOf(keyword, StringComparison.Ordinal);
+            if (index < 0)
+                return null;
+
+            message["match_start"] = RecordProjection.CharacterCount(body, index);
+            message["match_end"] = RecordProjection.CharacterCount(body, index + keyword.Length);
+            return message;
+        }
     }
 
-    private static JsonObject ReadTail(IEnumerable<HistoryRow> rows, bool user, bool assistant,
-        string? phase, int limit, int remaining, int previewLimit)
+    private static JsonObject ReadTail(IEnumerable<HistoryRow> rows, Func<HistoryRow, JsonObject?> selectMessage,
+        int limit, int remaining, int previewLimit)
     {
         var page = new List<JsonNode>();
         foreach (HistoryRow row in rows)
         {
-            var message = Project(row, user, assistant, phase, out _);
+            var message = selectMessage(row);
             if (message is null)
                 continue;
             string body = message["text"]!.GetValue<string>();
@@ -98,9 +115,15 @@ internal static partial class HistoryChat
 
     private static void SetExcerpt(JsonObject message, string body, int total, int length)
     {
+        int offset = 0;
+        if (message["match_start"] is JsonNode start)
+        {
+            offset = RecordProjection.HitOffset(total, start.GetValue<int>(), message["match_end"]!.GetValue<int>(), length);
+            message["text_offset"] = offset;
+        }
         if (length == total)
             return;
-        message["text"] = RecordProjection.Slice(body, 0, length);
+        message["text"] = RecordProjection.Slice(body, offset, offset + length);
         message["omitted_chars"] = total - length;
     }
 

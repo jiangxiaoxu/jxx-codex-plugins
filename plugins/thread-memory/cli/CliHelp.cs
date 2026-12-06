@@ -15,7 +15,8 @@ internal static class CliHelp
               Read the main note   Thread-Memory memory read --note main
               Read a topic note    Thread-Memory memory read --note ID
               See recent chat      Thread-Memory transcript --last 6
-              Find a phrase        Thread-Memory search "phrase" --limit 5
+              Find chat text       Thread-Memory transcript "phrase" --role user --last 6
+              Search the rollout   Thread-Memory search "phrase" --limit 5
               Expand a search hit  Thread-Memory read --ref REF
               Find a tool call     Thread-Memory search CALL_ID --role tool
 
@@ -134,6 +135,7 @@ internal static class CliHelp
         string operands = command switch
         {
             "search" => " PATTERN",
+            "transcript" => " [PATTERN]",
             "instructions" => " --window N",
             "tool-input" or "tool-output" => " (--id ID | --cursor CURSOR)",
             "export-image" or "export-audio" => " --id ID",
@@ -215,9 +217,12 @@ internal static class CliHelp
             "Check .status. With ok, an empty .items array means the selection matched no instruction text.\n" +
             "With no_replacement_history, use read --window N --role system --role developer on the same source.\n" +
             "These records show messages before the boundary. Which instructions carried forward is unknown."),
-        "transcript" => ("Read recorded user and assistant messages.", ["--last 6", "--limit 6", "--limit 6 --cursor CURSOR"],
+        "transcript" => ("Read or search recorded user and assistant messages.",
+            ["--last 6", "--limit 6", "--limit 6 --cursor CURSOR", "\"phrase\" --role user --last 6"],
+            "Optional PATTERN matches a case-sensitive literal substring in each full message before excerpting or paging.\n" +
             "Recent messages: --last N returns the tail, with next_cursor set to null in JSON. Omit --cursor.\n" +
-            "Forward pages: use --limit and continue the same query with --cursor. Omit --last.\n" +
+            "Forward pages: use --limit and repeat the same pattern and filters with --cursor. Omit --last.\n" +
+            "For a pattern starting with '-', put options first and place -- before the pattern.\n" +
             "JSON .items contains messages and refs. Recorded chat can include rolled-back turns."),
         "images" => ("List image metadata and image IDs without exporting files.", ["--window current --limit 5"],
             "JSON has .items and next_cursor. Pass image_id to export-image using the same source."),

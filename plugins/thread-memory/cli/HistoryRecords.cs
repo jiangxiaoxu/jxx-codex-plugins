@@ -130,7 +130,7 @@ internal static class HistoryRecords
                 if (hits.Count < limit && size <= budget)
                 {
                     var hit = Locator(row, view, inferredName());
-                    int offset = HitOffset(total, start, end, maxChars);
+                    int offset = RecordProjection.HitOffset(total, start, end, maxChars);
                     hit["field"] = field.Name;
                     hit["field_index"] = field.Index;
                     hit["text"] = RecordProjection.Slice(field.Text, offset, offset + size);
@@ -349,7 +349,7 @@ internal static class HistoryRecords
                     if (chars is null)
                     {
                         int length = RecordProjection.CharacterCount(fields.First().Text);
-                        int offset = HitOffset(length, start, end, maxChars);
+                        int offset = RecordProjection.HitOffset(length, start, end, maxChars);
                         chars = (offset, length);
                         omittedPrefix = offset > 0;
                     }
@@ -481,9 +481,6 @@ internal static class HistoryRecords
         }
         return new FieldPreview(result, maxChars - remaining, false);
     }
-
-    private static int HitOffset(int length, int start, int end, int maxChars) =>
-        Math.Max(0, Math.Min(start - Math.Max(0, maxChars - (end - start)) / 2, length - maxChars));
 
     private static IEnumerable<(HistoryRow Row, bool Eligible)> Resume(IEnumerable<HistoryRow> rows, string? cursor, int before)
     {

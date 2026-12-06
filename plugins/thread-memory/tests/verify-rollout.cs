@@ -38,6 +38,8 @@ try
     Console.WriteLine("Passed the 0.1.87 compact hit reference wire vector.");
     await UnicodeSearch();
     Console.WriteLine("Passed Unicode regex hits and reference round-trips.");
+    await TranscriptSearch();
+    Console.WriteLine("Passed keyword filtering, excerpts, and paging of chat messages.");
     await ForkHistory();
     Console.WriteLine("Passed physical fork cutoff, compressed inherited references, and copied subagent provenance.");
     await RetainedSubagentHistory();
@@ -379,6 +381,77 @@ async Task UnicodeSearch()
     }
 }
 
+async Task TranscriptSearch()
+{
+    const string keyword = "Need.le\U0001f680";
+    const int previewLimit = 12;
+    string prefix = "\U0001f9ea" + new string('x', 1200) + " ";
+    string body = $"{prefix}{keyword} followed by another {keyword}";
+    string thread = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, thread),
+        Record(1, "session_meta", new JsonObject { ["id"] = thread, ["cwd"] = home }) +
+        Message(2, new string('x', 1200)) +
+        Message(3, body) +
+        Record(4, "event_msg", new JsonObject
+        {
+            ["type"] = "item_completed", ["item"] = new JsonObject
+            {
+                ["type"] = "UserMessage", ["id"] = "different-from-response-item",
+                ["content"] = new JsonArray(new JsonObject { ["type"] = "Text", ["text"] = body }),
+            },
+        }) +
+        Message(5, "NeedXle\U0001f680 and need.le\U0001f680") +
+        Message(6, body) +
+        Record(7, "event_msg", new JsonObject { ["type"] = "user_message", ["message"] = $"Legacy {keyword}" }) +
+        Message(8, $"# AGENTS.md instructions\n\nHidden {keyword}") +
+        Message(9, new string('x', 1200)), utf8);
+
+    string[] filter = ["transcript", keyword, "--role", "user", "--max-chars", previewLimit.ToString()];
+    JsonElement streaming = await Query(thread, filter);
+    ExpectLines(streaming, 3, 6);
+    JsonElement match = Item(streaming);
+    int matchStart = prefix.EnumerateRunes().Count();
+    int matchEnd = matchStart + keyword.EnumerateRunes().Count();
+    int offset = match.GetProperty("text_offset").GetInt32();
+    string excerpt = match.GetProperty("text").GetString()!;
+    Require(match.GetProperty("match_start").GetInt32() == matchStart &&
+        match.GetProperty("match_end").GetInt32() == matchEnd && offset > 0 &&
+        offset <= matchStart && matchEnd <= offset + previewLimit &&
+        excerpt.EnumerateRunes().SequenceEqual(body.EnumerateRunes().Skip(offset).Take(previewLimit)) &&
+        excerpt.Contains(keyword, StringComparison.Ordinal) &&
+        match.GetProperty("omitted_chars").GetInt32() == body.EnumerateRunes().Count() - previewLimit,
+        "The excerpt should include the first literal hit and count Unicode code points from the full visible message.");
+
+    string reference = match.GetProperty("ref").GetString()!;
+    Require(Item(streaming, 1).GetProperty("ref").GetString() != reference,
+        "Separate chat messages with identical bodies must retain different references.");
+    JsonElement reopened = Item(await Query(thread, ["read", "--ref", reference, "--max-chars", "2000"]));
+    Require(reopened.GetProperty("fields")[0].GetProperty("text").GetString() == body,
+        "A keyword hit reference should reopen the original message.");
+    JsonElement unfiltered = Item(await Query(thread, ["transcript", "--limit", "2", "--max-chars", "12"]), 1);
+    Require(unfiltered.GetProperty("ref").GetString() == reference && !unfiltered.TryGetProperty("match_start", out _) &&
+        !unfiltered.TryGetProperty("match_end", out _) && !unfiltered.TryGetProperty("text_offset", out _) &&
+        unfiltered.GetProperty("text").GetString() == string.Concat(body.EnumerateRunes().Take(previewLimit)),
+        "Unfiltered transcripts should still show the prefix and use the existing JSON shape and reference.");
+
+    JsonElement first = await Query(thread, [.. filter, "--limit", "1"]);
+    ExpectLines(first, 3);
+    JsonElement second = await Query(thread, [.. filter, "--limit", "1", "--cursor", first.GetProperty("next_cursor").GetString()!]);
+    ExpectLines(second, 6);
+    Require(second.GetProperty("next_cursor").ValueKind == JsonValueKind.Null,
+        "Nonmatching records and event mirrors should not create a continuation page.");
+    ExpectLines(await Query(thread, [.. filter, "--budget-chars", "12"]), 3);
+
+    ExpectLines(await Query(thread, ["search", keyword, "--role", "user", "--since", Stamp(1)]), 3, 4, 6, 7, 8);
+    JsonElement indexed = await Query(thread, [.. filter, "--since", Stamp(1)]);
+    JsonElement indexedTail = await Query(thread, [.. filter, "--last", "2"]);
+    JsonElement streamedTail = await Query(thread, [.. filter, "--last", "2", "--salvage"]);
+    Require(JsonElement.DeepEquals(streaming, indexed) && JsonElement.DeepEquals(streaming, indexedTail) &&
+        JsonElement.DeepEquals(streaming, streamedTail),
+        "Streaming, indexed, and tail queries should agree on the matching messages and their excerpts.");
+    ExpectLines(await Query(thread, [.. filter, "--last", "1"]), 6);
+}
+
 async Task ForkHistory()
 {
     string parent = Guid.NewGuid().ToString();
@@ -692,6 +765,11 @@ async Task CompactionRecovery()
             }),
         }), utf8);
 
+    ExpectLines(await Query(thread, ["transcript", "asynchronous", "--role", "assistant"]), 3);
+    JsonElement asyncHit = Item(await Query(thread, ["transcript", "Asynchronous", "--phase", "final", "--last", "1"]));
+    Require(asyncHit.GetProperty("line").GetInt32() == 2 && asyncHit.GetProperty("delivery").GetString() == "async",
+        "A keyword query should include asynchronous final messages.");
+
     JsonElement recovery = await Query(thread, ["recover"]);
     Require(recovery.GetProperty("status").GetString() == "ok" && recovery.GetProperty("candidate_count").GetInt32() == 2,
         "Recovery did not count exactly the missing asynchronous messages.");
@@ -795,6 +873,9 @@ async Task RealtimeAndMcpRecovery()
                 }),
             }),
         }), utf8);
+
+    ExpectLines(await Query(thread, ["transcript", "Shared words", "--role", "user"]), 3);
+    ExpectLines(await Query(thread, ["transcript", "Shared words", "--role", "assistant", "--last", "1"]), 4);
 
     JsonElement recovery = await Query(thread, ["recover"]);
     JsonElement messages = recovery.GetProperty("messages");
