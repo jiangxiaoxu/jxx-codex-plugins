@@ -45,7 +45,9 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 & $cli memory read @target --note $newId
 ```
 
-A stored note gets a one-line stdout receipt with its ID and stored size in KiB to two decimal places. Exit `0` means the note was saved in full, including writes with size guidance above 20 KiB. Exit `3` means the 32 KiB limit caused truncation and the shortened note is already stored. Condense the original Markdown and retry that note. The PowerShell setup above stops on any nonzero native exit. To let a calling script distinguish truncation, [forward the write exit code](#forward-a-write-exit-code). Topic receipts also report creation or update. `memory read --note ID` returns the stored Markdown, including its header. If `memory read --note main` succeeds with empty stdout, the main note has not been saved. A missing topic returns `note_not_found`. Blank input is rejected by `write`.
+The write receipt reports the note ID and stored size in KiB. Exit `0` means the full note was saved. Exit `3` means the note was shortened to fit the 32 KiB limit and saved. Condense the original and retry. See [how to forward the write exit code](#forward-a-write-exit-code) from a script.
+
+A read returns the complete stored Markdown, including the topic header. Reading an unsaved main note succeeds with empty stdout. A missing topic fails with `note_not_found`. Writes reject blank input.
 
 Use `memory delete ID` for an authorized deletion. It archives the topic and removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
@@ -53,7 +55,7 @@ Use distinct source and destination IDs. Read the complete source. For a rename,
 
 ### Inspect a topic body
 
-After the [PowerShell setup](#powershell-setup), choose a topic ID from `memory topics`. Keep `--thread UUID` and `--codex-home PATH` in `$target` if you use them. Skip the opening `---`, the `description` line, and the closing `---` to display the body.
+After the [PowerShell setup](#powershell-setup), choose an ID from `memory topics`. Skip the three header lines to display the body.
 
 ```powershell
 $topicId = '<id-from-directory>'
@@ -64,7 +66,7 @@ $bodyLines = @($topicLines | Select-Object -Skip 3)
 $bodyLines
 ```
 
-To update a topic, edit the complete body in the shell and use the same selectors for the write. Keep its header and update `description` if the topic's scope changes. Run this in the same shell as the read. The example preserves the header, appends a line, and joins the full note with LF line endings.
+In the same shell, write the complete note with the same selectors. Preserve its header and update `description` if the topic's scope changes.
 
 ```powershell
 $updatedBody = $bodyLines + @('', 'Check whether existing presets need the new output prefix.')
@@ -84,7 +86,7 @@ exit $LASTEXITCODE
 
 ## Read part of a thread note
 
-Use the [PowerShell setup](#powershell-setup), then capture a note into `$noteLines`. List plain `##` headings with their line numbers to locate a passage.
+After the [PowerShell setup](#powershell-setup), capture the note and list its `##` headings with line numbers.
 
 ```powershell
 $noteArgs = @('--note', '<id-from-directory>') # Use @('--note', 'main') for the main note.
@@ -92,30 +94,13 @@ $noteLines = @(& $cli memory read @target @noteArgs)
 $noteLines | Select-String '^##[ \t]+' | Select-Object LineNumber, Line
 ```
 
-To extract whole sections or count their UTF-8 bytes, use the captured lines in the same shell. Set `$level` to `1` for `#` sections. Heading-like lines inside code fences also match these patterns. Use known line ranges for those notes.
+The heading pattern also matches lines inside code fences. Use a known line range for fenced content. For example, show lines 10 through 20 in the same shell.
 
 ```powershell
-$level = 2
-$note = $noteLines -join "`n"
-$sections = [regex]::Matches($note, "(?ms)^#{$level}[ \t]+(?<title>[^\r\n]+?)(?:[ \t]+#+)?[ \t]*$.*?(?=^#{1,$level}(?:[ \t]|$)|\z)")
-foreach ($section in $sections) {
-    [pscustomobject]@{
-        Title = $section.Groups['title'].Value
-        Bytes = [Text.Encoding]::UTF8.GetByteCount($section.Value)
-    }
-}
-```
-
-After a successful read, use one of these expressions for a named section, literal matches with line numbers, or lines 10 through 20.
-
-```powershell
-$sections | Where-Object { $_.Groups['title'].Value -eq 'Progress' } |
-    Select-Object -First 1 -ExpandProperty Value
-$noteLines | Select-String -SimpleMatch 'Next steps' | Select-Object LineNumber, Line
 $noteLines | Select-Object -Skip 9 -First 11
 ```
 
-To save an edit after a successful read, update the full Markdown in `$note`, including the topic header. Run `,([Text.Encoding]::UTF8.GetBytes($note)) | & $cli memory write @target @noteArgs` with the same selectors as the read.
+To save an edit, put the complete Markdown in `$note`, including the header for topics. Reuse the read selectors with `,([Text.Encoding]::UTF8.GetBytes($note)) | & $cli memory write @target @noteArgs`.
 
 ## Chat and rollout records
 
@@ -127,33 +112,26 @@ Pass a phrase as a positional argument to find exact wording in chat. Matching i
 & $cli transcript @source '提交' --role user --last 6
 ```
 
-Use `search` for readable rollout fields, older messages kept only in events, and tool metadata. Multiple rollout records can yield hits for one chat message. Keep the cursor and diagnostics when filtering a page with `jq`.
-
-```powershell
-& $cli search @source 'phrase' --limit 5 |
-    jq -c '{items: [.items[] | {path, line, text, ref, text_truncated}], next_cursor}
-        + (if has("missing_base_rollouts") then {missing_base_rollouts} else {} end)
-        + (if has("damaged_records") then {damaged_record_count: .damaged_records.count} else {} end)'
-```
-
-A missing segment or damaged-record count means a zero-hit result may be incomplete. To see nearby records, `search --before N` and `--after N` count physical JSONL lines within the same segment. Text from those records is in `.context[].fields[].text`.
+Use `search` for readable rollout fields, older messages kept only in events, and tool metadata. A single chat message can appear in multiple records.
 
 ### Filter overlapping search hits
 
-For modern user messages, `--role user --type response_item` selects message records and skips event copies. Omit `--type` to include old messages stored only as events. Use `--origin current` to select the target thread's own records and `--origin inherited` when looking for inherited copies.
+For modern user messages, `--role user --type response_item` selects message records and skips event copies. Omit `--type` to include old messages stored only as events. Use `--origin current` for the target thread's own records or `--origin inherited` for inherited records.
 
 ```powershell
 & $cli search @source 'phrase' --role user --type response_item --origin current --limit 5 |
-    jq -c '.items |= map({kind, item_type, event_type, origin, path, line, turn_id, text, ref})'
+    jq -c '.items |= map({kind, item_type, event_type, origin, path, line, timestamp, turn_id, text, ref, text_truncated})'
 ```
 
-Compare the record types, source paths and lines, and available turn or message metadata. Cite a single source record for a confirmed duplicate. Keep separate messages even when their excerpts are identical.
+Compare the record types, source paths and lines, and available turn or message metadata. Cite one source for a confirmed duplicate and keep distinct messages with identical excerpts.
 
 ### Scope and page results
 
 `search --limit N` and `read --limit N` start with up to N matches in rollout order. Use `--since TIME` for records at or after an ISO 8601 timestamp with a time zone, `--window current` for the open window, `--window N` for a numbered window, or `--turn ID` for one turn. Pass a non-null `next_cursor` to `--cursor` with the same source and query.
 
-`search`, `read`, and `transcript` can include rolled-back turns. `--origin current` selects the thread's own records across windows. Use `--origin inherited` for inherited records or `--origin unknown` for ambiguous legacy records. `lineage` distinguishes a spawn parent from a fork parent. If `timestamp_origin` is `copied_at`, query the source identified by `forked_from_thread_id` or `copied_from_thread_id` for the original time.
+The `jq` projection above keeps `next_cursor` and diagnostics. Check `missing_base_rollouts` and `damaged_records.count` before treating zero hits as definitive. `search --before N` and `--after N` count physical JSONL lines within the same segment. Nearby text is in `.context[].fields[].text`.
+
+`search`, `read`, and `transcript` can include rolled-back turns. Origin filters apply across windows. Use `--origin unknown` for ambiguous legacy records. `lineage` distinguishes a spawn parent from a fork parent. If `timestamp_origin` is `copied_at`, query the source identified by `forked_from_thread_id` or `copied_from_thread_id` for the original time.
 
 ### Discover record types
 
