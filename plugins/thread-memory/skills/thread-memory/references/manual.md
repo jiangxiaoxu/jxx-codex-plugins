@@ -29,7 +29,7 @@ List the current topics to find a match. For a new topic, choose an unused ID. `
 & $cli memory topics @target
 ```
 
-On success, `memory topics` prints the directory to stdout and exits `0`. It reports topic IDs and sizes above 20 KiB on stderr, largest first, with guidance to condense or split them.
+On success, `memory topics` prints the directory to stdout and exits `0`. Its stderr `note_size` warnings list topics above 20 KiB by ID and size, largest first, with an urgent group above 26 KiB. [Condense](../SKILL.md#condense-growing-notes) each listed topic whose maintenance is in scope, starting with urgent topics.
 
 A topic header has one nonblank, single-line `description`. Name the situation or action that should prompt a read. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The 32 KiB limit counts all UTF-8 Markdown bytes, including the topic header and every line ending, even at the end. For `main`, trailing CR and LF are removed before counting and saving.
 
@@ -51,7 +51,7 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 
 A successful write returns a receipt on stdout with the note ID and stored size in KiB. A successful read returns the complete stored Markdown on stdout, including the topic header. Reading an unsaved main note succeeds with empty stdout. A missing topic fails with `note_not_found`.
 
-Successful reads and writes exit `0` and warn on stderr when the note exceeds 20 KiB of UTF-8 Markdown. `memory topics` and successful topic writes also report the topic ID on stderr when its decoded description exceeds 120 Unicode code points. Writes still save the full description. With no warnings, `memory topics` leaves stderr empty. Keep the streams separate when capturing stdout. In PowerShell, `2>&1` merges them.
+Successful reads and writes exit `0`. A note above 20 KiB of UTF-8 Markdown triggers `note_size` on stderr. For notes you are maintaining, [condense and save](../SKILL.md#condense-growing-notes) when warned. Finish that compaction before continuing the task if the warning is urgent (above 26 KiB). `memory topics` and successful topic writes also report the topic ID on stderr when its decoded description exceeds 120 Unicode code points. Writes still save the full description. With no warnings, `memory topics` leaves stderr empty. Keep the streams separate when capturing stdout. In PowerShell, `2>&1` merges them.
 
 Writes reject blank input. A write over 32 KiB exits `1`, prints `Failed [note_too_large]` with the submitted size and limit to stderr, and keeps the previous saved note. Stdout is empty. Use the complete draft and saved note to [condense the note](../SKILL.md#condense-growing-notes) before retrying. See [how to forward the write exit code](#forward-a-write-exit-code) from a script.
 

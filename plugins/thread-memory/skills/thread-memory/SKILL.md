@@ -32,7 +32,7 @@ A successful main read with empty output means no main note has been saved. Diag
 
 ## Save a checkpoint before a context reset
 
-Before resetting, [save changes](#maintain-notes) to the main note and relevant topics. Reuse notes that are already current. If the reset is imminent, save the essential handoff first and record any remaining cleanup as a next step.
+Before resetting, [save changes](#maintain-notes) to the main note and relevant topics. Reuse notes that are already current. If the reset is imminent, save the essential handoff first and record any unfinished note compression as a next step.
 
 ## Resume a saved topic
 
@@ -40,11 +40,11 @@ When returning to a subject without a reset, start with `memory topics`, then re
 
 ## Maintain notes
 
-Keep the active goal, open requests, constraints, verified progress, relevant decisions, and next steps in `main`. Reduce completed work to conclusions that still matter and topic IDs. Save and verify durable details in topics before removing them from `main`.
+Keep the active goal, open requests, constraints, verified progress, relevant decisions, and next steps in `main`. Reduce completed work to conclusions that still matter and topic IDs. Remove details moved to topics from `main` after the topic writes succeed.
 
 For details recoverable from the repository, keep a file path with a heading or code symbol and why it matters. Add the commit SHA when the exact revision matters. Use rollout refs, search phrases, or report links for other evidence.
 
-Use the `memory topics` directory to compare relevant topics by when they should be opened. Keep each `description` to one short line naming the situation or action that should prompt a read.
+Use the `memory topics` directory to compare relevant topics by when they should be opened. Keep each `description` to one short line naming when to read the note. Shorten descriptions flagged by `topic_description` in topics you maintain.
 
 - **Update** the matching topic in place. Revise its description when the situation has changed or is unclear.
 - **Create** a topic only for a distinct, recurring situation with durable details worth keeping. Use a short ID absent from a successful listing and reserve `main` for the main note.
@@ -57,7 +57,9 @@ On first access, an ordinary main-thread fork copies the notes still available f
 
 ### Condense growing notes
 
-Aim for 20 KiB or less per note, with up to 26 KiB for essential details. Use `memory topics` to find notes and descriptions to shorten. Act on stderr warnings before the next write to a flagged note. Replace stale details, combine duplicates, and link to existing evidence.
+When `memory read`, `memory write`, or `memory topics` reports `note_size` on stderr, condense and save each flagged note whose maintenance is in scope. For an urgent warning (above 26 KiB), save the condensed note before continuing the task.
+
+Keep `main` to what the next window needs to resume, including paused work and relevant topic IDs. Remove stale and duplicate material, move durable details to topics, and link to existing evidence. Leave room for future updates. Finish this pass once `memory write` saves the substantially condensed note, even if it still reports `note_size`.
 
 `note_too_large` rejects writes above 32 KiB and keeps the saved note. Condense the full draft, preserving relevant details from the saved note, then retry. Capture Markdown and successful receipts from stdout.
 
