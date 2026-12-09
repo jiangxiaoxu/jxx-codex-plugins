@@ -12,13 +12,12 @@ internal static partial class Program
 {
     internal const int MaxNoteBytes = TopicNotes.MaxNoteBytes;
     internal const int NoteNoticeThresholdKiB = 20;
+    internal const int NoteUrgentThresholdKiB = 26;
     internal const int TopicDescriptionNoticeCharacters = 120;
-    private const int NoteWritingLimitKiB = 26;
     private const int StdOutputHandle = -11;
-    private const string TopicCondenseGuidance = "Remove obsolete or repeated details, or split the note by subject.";
     private const string TopicDescriptionGuidance = "Use one brief sentence that says when to open the note.";
-    private static readonly string NoteSizeNotice = FormattableString.Invariant(
-        $"Aim for {NoteNoticeThresholdKiB} KiB or less, with up to {NoteWritingLimitKiB} KiB for essential details.");
+    private const string NoteCompactionRequirement = "Compaction required. Condense and save if maintenance is in scope.";
+    private const string UrgentCompactionRequirement = "Urgent compaction required. If maintenance is in scope, condense and save before continuing.";
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static int Main(string[] args)
@@ -300,24 +299,32 @@ internal static partial class Program
         if (bytes <= NoteNoticeThresholdKiB * 1024)
             return;
 
-        string guidance = noteId == "main"
-            ? "Condense completed work to key conclusions. Save and verify durable details in relevant topics before replacing main."
-            : TopicCondenseGuidance;
+        string requirement = CompactionTier(bytes).Requirement;
         string separator = separateFromMarkdown ? "\n" : "";
         Console.Error.Write(FormattableString.Invariant(
-            $"{separator}Warning [note_size]: Note '{noteId}' is {bytes / 1024.0:F2} KiB. {guidance} {NoteSizeNotice}\n"));
+            $"{separator}Warning [note_size]: Note '{noteId}' is {bytes / 1024.0:F2} KiB. {requirement}\n"));
     }
+
+    private static (int ThresholdKiB, string Requirement) CompactionTier(long bytes) =>
+        bytes > NoteUrgentThresholdKiB * 1024
+            ? (NoteUrgentThresholdKiB, UrgentCompactionRequirement)
+            : (NoteNoticeThresholdKiB, NoteCompactionRequirement);
 
     private static void WarnTopicDirectory(IReadOnlyList<TopicNotes.Entry> entries)
     {
         var largeNotes = entries.Where(entry => entry.SizeBytes > NoteNoticeThresholdKiB * 1024)
-            .OrderByDescending(entry => entry.SizeBytes).ToArray();
-        if (largeNotes.Length > 0)
+            .OrderByDescending(entry => entry.SizeBytes);
+        int displayedThresholdKiB = 0;
+        foreach (var entry in largeNotes)
         {
-            Console.Error.Write(FormattableString.Invariant(
-                $"Warning [note_size]: Topic notes over {NoteNoticeThresholdKiB} KiB. {TopicCondenseGuidance}\n"));
-            foreach (var entry in largeNotes)
-                Console.Error.Write(FormattableString.Invariant($"- '{entry.Id}' ({entry.SizeBytes / 1024.0:F2} KiB)\n"));
+            var (thresholdKiB, requirement) = CompactionTier(entry.SizeBytes);
+            if (thresholdKiB != displayedThresholdKiB)
+            {
+                Console.Error.Write(FormattableString.Invariant(
+                    $"Warning [note_size]: Topic notes over {thresholdKiB} KiB. {requirement}\n"));
+                displayedThresholdKiB = thresholdKiB;
+            }
+            Console.Error.Write(FormattableString.Invariant($"- '{entry.Id}' ({entry.SizeBytes / 1024.0:F2} KiB)\n"));
         }
 
         var longDescriptions = entries.Select(entry => (entry.Id, Length: entry.Description.EnumerateRunes().Count()))

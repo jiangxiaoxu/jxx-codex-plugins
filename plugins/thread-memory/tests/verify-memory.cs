@@ -23,6 +23,9 @@ if (!File.Exists(cli))
 
 const int Limit = 32 * 1024;
 const int NoticeThreshold = 20 * 1024;
+const int UrgentThreshold = 26 * 1024;
+const string CompactionRequirement = "Compaction required. Condense and save if maintenance is in scope.";
+const string UrgentCompactionRequirement = "Urgent compaction required. If maintenance is in scope, condense and save before continuing.";
 string sandbox = Directory.CreateTempSubdirectory("thread-memory-note-").FullName;
 string scenario = "UTF-8 notes, CLI thread selection, and lazy fork isolation";
 
@@ -31,7 +34,7 @@ try
     SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     await VerifyFork(NewHome("fork"));
     Console.WriteLine($"Passed {scenario}.");
-    scenario = "UTF-8 note limits and rejection of empty writes";
+    scenario = "UTF-8 note limits, compaction guidance, and rejection of empty writes";
     await VerifyBounds(NewHome("bounds"));
     Console.WriteLine($"Passed {scenario}.");
     scenario = "other-note directory, explicit IDs, exact Markdown, and topic archival";
@@ -92,11 +95,22 @@ async Task VerifyBounds(string home)
 
     string atThreshold = Heading + new string('x', NoticeThreshold - Encoding.UTF8.GetByteCount(Heading + Multibyte)) + Multibyte;
     string aboveThresholdNote = atThreshold + "x";
-    foreach (string note in new[] { atThreshold, aboveThresholdNote })
+    string atUrgentThreshold = atThreshold + new string('x', UrgentThreshold - NoticeThreshold);
+    foreach (string note in new[] { atThreshold, aboveThresholdNote, atUrgentThreshold, atUrgentThreshold + "x" })
     {
         await AssertNoteWritten(home, thread, "main", note, note, "saved");
         await AssertNoteRead(home, thread, "main", note);
     }
+
+    const int ReportedNoteBytes = 26_798; // 26.17 KiB in the reported case.
+    string largeNote = atThreshold + new string('x', ReportedNoteBytes - NoticeThreshold);
+    await AssertNoteWritten(home, thread, "main", largeNote, largeNote, "saved");
+    await AssertNoteRead(home, thread, "main", largeNote);
+    string shorterNote = atThreshold + new string('x', 3 * 1024);
+    await AssertNoteWritten(home, thread, "main", shorterNote, shorterNote, "saved");
+    const string CompactedNote = Heading + "Resume with the current decision.";
+    await AssertNoteWritten(home, thread, "main", CompactedNote, CompactedNote, "saved");
+    await AssertNoteRead(home, thread, "main", CompactedNote);
 
     string body = new string('x', Limit - Encoding.UTF8.GetByteCount(Heading + Multibyte)) + Multibyte;
     string atLimit = Heading + body;
@@ -259,11 +273,15 @@ async Task VerifyTopicGuidance(string home)
     AssertTopics(await Query(home, thread, ["topics"]), ("at-threshold", descriptionAtThreshold));
 
     const string MediumDescription = "Medium note";
-    const string LargeDescription = "Largest note";
+    const string LargeDescription = "Large note";
+    const string UrgentDescription = "Urgent note";
     string medium = Topic(MediumDescription, new string('x', 22_000));
     string large = Topic(LargeDescription, new string('界', 8_000));
+    large += new string('x', UrgentThreshold - Encoding.UTF8.GetByteCount(large));
+    string urgent = Topic(UrgentDescription, new string('x', 27_000));
     await AssertTopicSaved(home, thread, "a-medium", medium, created: true);
     await AssertTopicSaved(home, thread, "z-large", large, created: true);
+    await AssertTopicSaved(home, thread, "urgent", urgent, created: true);
 
     string longDescription = descriptionAtThreshold + "界";
     string longDescriptionNote = Topic(longDescription, "Short body");
@@ -277,14 +295,19 @@ async Task VerifyTopicGuidance(string home)
     AssertRead(await Query(home, thread, ["read", "--note", "long-description"]), longDescriptionNote);
 
     string[] warnings = await ReadTopicWarnings(home, thread, ("a-medium", MediumDescription), ("at-threshold", descriptionAtThreshold),
-        ("long-description", longDescription), ("z-large", LargeDescription));
+        ("long-description", longDescription), ("urgent", UrgentDescription), ("z-large", LargeDescription));
+    string urgentItem = FormattableString.Invariant($"- 'urgent' ({Encoding.UTF8.GetByteCount(urgent) / 1024m:F2} KiB)");
     string largeItem = FormattableString.Invariant($"- 'z-large' ({Encoding.UTF8.GetByteCount(large) / 1024m:F2} KiB)");
     string mediumItem = FormattableString.Invariant($"- 'a-medium' ({Encoding.UTF8.GetByteCount(medium) / 1024m:F2} KiB)");
-    Require(warnings.Any(line => line.StartsWith("Warning [note_size]:", StringComparison.Ordinal)) &&
-        warnings.Any(line => line.StartsWith("Warning [topic_description]:", StringComparison.Ordinal)) &&
-        warnings.Where(line => line.EndsWith(" KiB)", StringComparison.Ordinal)).SequenceEqual([largeItem, mediumItem]) &&
-        warnings.Where(line => line.EndsWith(" characters)", StringComparison.Ordinal)).SequenceEqual(["- 'long-description' (121 characters)"]),
-        $"Expected only oversized topics in descending byte order and the long description in stderr: {string.Join('\n', warnings)}");
+    string[] sizeWarnings =
+    [
+        $"Warning [note_size]: Topic notes over 26 KiB. {UrgentCompactionRequirement}", urgentItem,
+        $"Warning [note_size]: Topic notes over 20 KiB. {CompactionRequirement}", largeItem, mediumItem,
+    ];
+    Require(warnings.Length == sizeWarnings.Length + 2 && warnings.Take(sizeWarnings.Length).SequenceEqual(sizeWarnings) &&
+        warnings[^2].StartsWith("Warning [topic_description]:", StringComparison.Ordinal) &&
+        warnings[^1] == "- 'long-description' (121 characters)",
+        $"Expected urgent topics first, then other oversized topics in descending byte order, then the long description: {string.Join('\n', warnings)}");
 }
 
 async Task VerifyLegacyMain(string home)
@@ -640,10 +663,11 @@ static void AssertNoteSizeWarning(CliResult result, string id, string expected, 
     }
 
     string separator = leadingLineFeed ? "\n" : "";
-    string prefix = FormattableString.Invariant($"{separator}Warning [note_size]: Note '{id}' is {bytes / 1024m:F2} KiB.");
-    string warning = result.Stderr.TrimEnd('\r', '\n');
-    Require(warning.StartsWith(prefix, StringComparison.Ordinal) && warning.AsSpan(separator.Length).IndexOfAny('\r', '\n') < 0,
-        $"Expected a single size warning for note '{id}', got: {result.Stderr}");
+    string requirement = bytes > UrgentThreshold ? UrgentCompactionRequirement : CompactionRequirement;
+    string warning = FormattableString.Invariant(
+        $"{separator}Warning [note_size]: Note '{id}' is {bytes / 1024m:F2} KiB. {requirement}\n");
+    Require(result.Stderr == warning,
+        $"Expected a single size warning that requires compaction for note '{id}', got: {result.Stderr}");
 }
 
 async Task<string> Query(string home, string thread, string[] arguments, string? stdin = null)

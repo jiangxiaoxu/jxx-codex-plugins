@@ -62,13 +62,15 @@ internal static class CliHelp
             "topics" => ($"""
                 List the selected thread's topic IDs and descriptions in a Markdown list on stdout.
                 Find relevant topics by description. Open each with Thread-Memory memory read --note ID.
-                Notes over {Program.NoteNoticeThresholdKiB} KiB and descriptions over {Program.TopicDescriptionNoticeCharacters} characters
-                produce warnings on stderr. A successful listing exits 0.
+                Notes over {Program.NoteNoticeThresholdKiB} KiB report required compaction on stderr, marked urgent above {Program.NoteUrgentThresholdKiB} KiB.
+                Descriptions over {Program.TopicDescriptionNoticeCharacters} characters produce a separate warning.
+                A successful listing exits 0.
                 An empty directory displays No topic notes. Read the main note with memory read --note main.
                 """, "Thread-Memory memory topics"),
             "read" => ($"""
                 Write only the saved UTF-8 Markdown to stdout, without adding a newline.
-                Notes over {Program.NoteNoticeThresholdKiB} KiB produce a size warning on stderr. A successful read exits 0.
+                Notes over {Program.NoteNoticeThresholdKiB} KiB report required compaction on stderr, marked urgent above {Program.NoteUrgentThresholdKiB} KiB.
+                A successful read exits 0.
                 With --note main, a known thread with no main note returns empty stdout and exit code 0.
                 Find topic IDs and descriptions with memory topics. An unknown topic ID fails with note_not_found.
                 Capture a successful topic read as $topicLines. To view only the body,
@@ -94,7 +96,7 @@ internal static class CliHelp
                 The ID main selects the main note. A successful write exits 0 and prints a one-line receipt
                 to stdout with the note ID and stored size in KiB.
                 Topic receipts distinguish creation from update.
-                Writes over {Program.NoteNoticeThresholdKiB} KiB also emit size guidance on stderr.
+                Successful writes over {Program.NoteNoticeThresholdKiB} KiB report required compaction on stderr, marked urgent above {Program.NoteUrgentThresholdKiB} KiB.
                 Topic descriptions over {Program.TopicDescriptionNoticeCharacters} characters emit a separate warning on stderr.
                 The file examples use PowerShell 7.4 or later to send the existing UTF-8 bytes.
                 """, "Get-Content -AsByteStream -Raw .\\main.md | Thread-Memory memory write --note main" +
