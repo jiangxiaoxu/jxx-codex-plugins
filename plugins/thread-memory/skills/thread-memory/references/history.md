@@ -1,116 +1,16 @@
-# Thread Memory user manual
+# Thread Memory history
 
-[PowerShell setup](#powershell-setup) | [Notes](#maintain-topic-notes) | [Chat and records](#chat-and-rollout-records) | [Tool calls](#tool-calls-and-payloads) | [Attachments](#find-and-export-attachments) | [Context window history and token usage](#context-window-history-and-token-usage)
+[PowerShell setup](#powershell-setup) | [Chat and rollout records](#chat-and-rollout-records) | [Tool calls](#tool-calls-and-payloads) | [Attachments](#find-and-export-attachments) | [Context window history and token usage](#context-window-history-and-token-usage)
 
 ## PowerShell setup
 
-Use PowerShell 7.4 or later. In each fresh shell, set `$cli` to the full path of `bin/Thread-Memory.exe` in the plugin directory. The CLI works on its own. The examples use these error preferences, and rollout pipelines use `jq` to keep relevant fields. Inspect JSON `.error` on stderr if a rollout command fails.
+Use PowerShell 7.4 or later. In each fresh shell, set `$cli` to the full path of `bin/Thread-Memory.exe` in the plugin directory. The example pipelines use `jq` to keep relevant fields. Inspect JSON `.error` on stderr if a rollout command fails.
 
 ```powershell
-$target = @() # Notes. Include --thread UUID and --codex-home PATH as needed.
-$source = @() # Rollout queries. Use @('--thread', $thread) or @('--rollout', $path) to select another source.
+$source = @() # Use @('--thread', $thread) or @('--rollout', $path) to select another source.
 $PSNativeCommandUseErrorActionPreference = $true
 $ErrorActionPreference = 'Stop'
 ```
-
-## Maintain topic notes
-
-Complete the [PowerShell setup](#powershell-setup) before running the examples.
-
-Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
-
-A release handoff can point to its source with `Recheck the Native AOT commands in doc/thread-memory.md under Build and validate.`
-
-List the current topics to find a match. For a new topic, choose an unused ID. `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. Topic IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
-
-```powershell
-& $cli memory topics @target
-```
-
-On success, `memory topics` prints the directory to stdout and exits `0`. Its stderr `note_size` warnings list topics above 20 KiB by ID and size, largest first, with an urgent group above 26 KiB. Condense each listed topic whose maintenance is in scope, starting with urgent topics.
-
-A topic header has one nonblank, single-line `description`. Name the situation or action that should prompt a read. Double-quoted values use JSON string escaping and must decode to a single line. In PowerShell, `ConvertTo-Json -InputObject $description -Compress` quotes the value and escapes embedded quotes and backslashes. The 32 KiB limit counts all UTF-8 Markdown bytes, including the topic header and every line ending, even at the end. For `main`, trailing CR and LF are removed before counting and saving.
-
-Replace `<unused-topic-id>` with the ID you chose.
-
-```powershell
-$newId = '<unused-topic-id>'
-if ($newId -eq 'main') { throw 'The ID main is reserved for the main note.' }
-$topic = @'
----
-description: "Read when starting a ComfyUI run or diagnosing misplaced output files."
----
-
-Keep ordinary output in the root folder. Record any change to this rule here.
-'@
-,([Text.Encoding]::UTF8.GetBytes($topic)) | & $cli memory write @target --note $newId
-& $cli memory read @target --note $newId
-```
-
-A successful write returns a receipt on stdout with the note ID and stored size in KiB. A successful read returns the complete stored Markdown on stdout, including the topic header. Reading an unsaved main note succeeds with empty stdout. A missing topic fails with `note_not_found`.
-
-Successful reads and writes exit `0`. A note above 20 KiB of UTF-8 Markdown triggers `note_size` on stderr. For notes you are maintaining, condense and save when warned. Finish that compaction before continuing the task if the warning is urgent (above 26 KiB). `memory topics` and successful topic writes also report the topic ID on stderr when its decoded description exceeds 120 Unicode code points. Writes still save the full description. With no warnings, `memory topics` leaves stderr empty. Keep the streams separate when capturing stdout. In PowerShell, `2>&1` merges them.
-
-Writes reject blank input. A write over 32 KiB exits `1`, prints `Failed [note_too_large]` with the submitted size and limit to stderr, and keeps the previous saved note. Stdout is empty. Use the complete draft and saved note to condense the note before retrying. See [how to forward the write exit code](#forward-a-write-exit-code) from a script.
-
-### Merge, rename, or archive a topic
-
-Reuse the same `@target` for reads, writes, and archives to keep the thread and Codex home consistent.
-
-For a merge, read both notes in full and keep an existing ID whose description fits the combined use. Preserve open work and unique reusable details. For a rename, read the full source and choose an unused destination ID. Write the complete destination with a description that says when to open it, read it back to verify the retained content, then update known references before archiving the source.
-
-For a standalone archive, read the obsolete or superseded topic in full, confirm no open work or unique reusable details remain, and address known references.
-
-For any authorized archive, run `& $cli memory delete $sourceId @target`, where `$sourceId` is the topic to archive. Archiving removes it from the directory and current reads. Reusing the ID creates a new topic. A fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
-
-### Inspect a topic body
-
-After the [PowerShell setup](#powershell-setup), choose an ID from `memory topics`. Skip the three header lines to display the body.
-
-```powershell
-$topicId = '<id-from-directory>'
-if ($topicId -eq 'main') { throw 'Choose a topic ID from memory topics.' }
-$noteArgs = @('--note', $topicId)
-$topicLines = @(& $cli memory read @target @noteArgs)
-$bodyLines = @($topicLines | Select-Object -Skip 3)
-$bodyLines
-```
-
-In the same shell, write the complete note with the same selectors. Preserve its header and update `description` if the situations that call for the note change.
-
-```powershell
-$updatedBody = $bodyLines + @('', 'Check whether existing presets need the new output prefix.')
-$updatedTopic = ($topicLines[0..2] + $updatedBody) -join "`n"
-,([Text.Encoding]::UTF8.GetBytes($updatedTopic)) | & $cli memory write @target @noteArgs
-```
-
-### Forward a write exit code
-
-When the caller needs the exact exit code, run one `memory write` in its own shell call and return the code immediately. This example also preserves the bytes of a UTF-8 file. Set `$notePath` to the file and reuse the note selectors from the read.
-
-```powershell
-$PSNativeCommandUseErrorActionPreference = $false
-Get-Content -AsByteStream -Raw -LiteralPath $notePath | & $cli memory write @target @noteArgs
-exit $LASTEXITCODE
-```
-
-## Read part of a thread note
-
-After the [PowerShell setup](#powershell-setup), capture the note and list its `##` headings with line numbers.
-
-```powershell
-$noteArgs = @('--note', '<id-from-directory>') # Use @('--note', 'main') for the main note.
-$noteLines = @(& $cli memory read @target @noteArgs)
-$noteLines | Select-String '^##[ \t]+' | Select-Object LineNumber, Line
-```
-
-The heading pattern also matches lines inside code fences. Use a known line range for fenced content. For example, show lines 10 through 20 in the same shell.
-
-```powershell
-$noteLines | Select-Object -Skip 9 -First 11
-```
-
-To save an edit, put the complete Markdown in `$note`, including the header for topics. Reuse the read selectors with `,([Text.Encoding]::UTF8.GetBytes($note)) | & $cli memory write @target @noteArgs`.
 
 ## Chat and rollout records
 
