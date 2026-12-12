@@ -24,7 +24,7 @@ internal static class HistoryMetadata
         const int recentLimit = 5;
         var recent = new Queue<JsonObject>(recentLimit);
         int count = 0;
-        foreach (var (info, cursor) in Timeline(source, withTokens: false))
+        foreach (var (info, cursor) in Timeline(source, selector: null, withTokens: false))
         {
             if (cursor is null)
                 break;
@@ -164,9 +164,6 @@ internal static class HistoryMetadata
 
     private static JsonObject Windows(CliOptions args, HistorySource source)
     {
-        string? window = args.One("--window");
-        if (window is not (null or "current"))
-            window = args.Integer("--window", 0, minimum: 0).ToString(CultureInfo.InvariantCulture);
         string origin = args.One("--origin") ?? "all";
         var since = args.Timestamp("--since");
         var until = args.Timestamp("--until");
@@ -175,10 +172,12 @@ internal static class HistoryMetadata
         string? lastCursor = null;
         string? nextCursor = null;
         var items = new JsonArray();
-        foreach (var (info, cursor) in Timeline(source, args.Has("--with-tokens")))
+        var timeline = Timeline(source, args.Window, args.Has("--with-tokens"));
+        if (args.Window?.Value == "previous")
+            timeline = timeline.TakeLast(1);
+        foreach (var (info, cursor) in timeline)
         {
-            if ((window is not null && info["window"]!.ToString() != window)
-                || (origin != "all" && info["origin"]!.GetValue<string>() != origin)
+            if ((origin != "all" && info["origin"]!.GetValue<string>() != origin)
                 || !Overlaps(info, since, until))
                 continue;
             if (pending is not null)
@@ -200,19 +199,24 @@ internal static class HistoryMetadata
         return new JsonObject { ["thread_id"] = source.ThreadId, ["items"] = items, ["next_cursor"] = nextCursor };
     }
 
-    private static IEnumerable<(JsonObject Info, string? Cursor)> Timeline(HistorySource source, bool withTokens)
+    private static IEnumerable<(JsonObject Info, string? Cursor)> Timeline(HistorySource source,
+        WindowSelector? selector, bool withTokens)
     {
+        var ids = new WindowIds(source.Segments);
         var window = new WindowPeriod(withTokens);
         foreach (var row in source.Rows(scoped: false, includeRevision: false))
         {
             window.Add(row);
             if (row.Type != "compacted")
                 continue;
-            long? recorded = Count(row.Payload.Get("window_number"));
-            yield return (window.Checkpoint(row, recorded), row.Cursor);
+            var id = ids.Close(row.Payload);
+            if (selector is null || selector.MatchesClosed(row.Window, id))
+                yield return (window.Checkpoint(row, id), row.Cursor);
             window = new WindowPeriod(withTokens);
         }
-        yield return (window.Current(source.ThreadId), null);
+        var current = ids.Current;
+        if (selector is null || selector.MatchesOpen(current))
+            yield return (window.Current(source.ThreadId, current), null);
     }
 
     private sealed class WindowPeriod(bool withTokens)
@@ -240,21 +244,23 @@ internal static class HistoryMetadata
                 latest = (time, text);
         }
 
-        internal JsonObject Checkpoint(HistoryRow row, long? recorded)
+        internal JsonObject Checkpoint(HistoryRow row, Guid? id)
         {
             var result = Location(row);
             result["ordinal"] = row.Value.Get("ordinal").ToNode();
             result["window"] = row.Window;
-            result["window_inferred"] = row.Window != recorded;
+            result["window_id"] = id?.ToString("D");
+            result["window_inferred"] = row.Window != Count(row.Payload.Get("window_number"));
             Complete(result, row.Timestamp);
             return result;
         }
 
-        internal JsonObject Current(string? owner)
+        internal JsonObject Current(string? owner, Guid? id)
         {
             var result = new JsonObject
             {
                 ["window"] = "current",
+                ["window_id"] = id?.ToString("D"),
                 ["last"] = last?.ToJson(),
                 ["thread_id"] = owner,
                 ["origin"] = "current",
@@ -313,7 +319,8 @@ internal static class HistoryMetadata
 
     private static JsonObject Instructions(CliOptions args, HistorySource source)
     {
-        int window = args.Integer("--window", 0, minimum: 0);
+        var selector = args.Window!;
+        var ids = new WindowIds(source.Segments);
         int? item = args.One("--item") is null ? null : args.Integer("--item", 0, minimum: 0);
         int limit = args.Integer("--limit", 20, minimum: 1);
         int maxChars = args.Integer("--max-chars", 1_000, minimum: 1);
@@ -325,11 +332,12 @@ internal static class HistoryMetadata
         HistoryRow? checkpoint = null;
         foreach (var row in source.Rows(scoped: false))
         {
-            if (row.Type == "compacted" && row.Window == window)
+            if (row.Type == "compacted" && selector.MatchesClosed(row.Window, ids.Close(row.Payload)))
                 checkpoint = row;
         }
         if (checkpoint is null)
-            throw new CliInputException($"no recorded boundary for window {window}");
+            throw new CliInputException($"no recorded boundary for window {selector.Value}");
+        int window = checkpoint.Window;
 
         var cursor = args.One("--cursor");
         string? prefix = null;

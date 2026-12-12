@@ -35,18 +35,19 @@ internal sealed class CliOptions
         ["tool-input"] = $"{Source} --id --lines --pointer --budget-chars --cursor",
         ["tool-output"] = $"{Source} --id --lines --pointer --budget-chars --cursor",
         ["instructions"] = $"{Source} {TextPage} --window --role --item --chars",
-        ["transcript"] = $"{Source} {Scope} {TextPage} --role --last --phase --format",
+        ["transcript"] = $"{Source} {Scope} {TextPage} --role --last --phase --ignore-case --format",
         ["images"] = $"{Source} {Scope} {Page} --ref --kind --role",
         ["attachments"] = $"{Source} {Scope} {Page} --ref --media --kind --role",
         ["export-image"] = $"{Source} --id --output-dir --original --scale --max-resolution",
         ["export-audio"] = $"{Source} --id --output-dir",
-        ["recover"] = $"{Source} --window --max-images --export-images --scale --max-resolution --max-messages --max-chars",
+        ["recover"] = $"{Source} --window --role --max-images --export-images --scale --max-resolution --max-messages --max-chars",
     };
     private readonly Dictionary<string, List<string>> values = new(StringComparer.Ordinal);
 
     private CliOptions(string command) => Command = command;
 
     internal string Command { get; }
+    internal WindowSelector? Window { get; private set; }
     internal string? Pattern { get; private set; }
     internal string? MemoryDeleteId { get; private set; }
     internal bool Help { get; private set; }
@@ -120,8 +121,9 @@ internal sealed class CliOptions
                 throw Invalid(media
                     ? $"Unknown option for {options.Command}."
                     : $"Unknown option for {options.Command}: {rawName}.");
-            if (options.Command == "memory" && options.Has(name))
-                throw Invalid($"memory accepts {name} only once.");
+            bool repeatable = name is "--previous" or "--role" or "--type" || name == "--id" && export;
+            if (options.values.TryGetValue(name, out var occurrences) && !repeatable)
+                throw Invalid($"{options.Command} accepts {name} only once.");
             string? value = equals < 0 ? null : argument[(equals + 1)..];
             if (Switches.Contains(name))
             {
@@ -140,14 +142,9 @@ internal sealed class CliOptions
                 string expected = path ? "a filesystem path" : "a rollout name or ID";
                 throw Invalid($"{name} requires {expected}. Received an inline data URL.");
             }
-            if (name is "--previous" or "--role" or "--type" || name == "--id" && export)
-            {
-                if (!options.values.TryGetValue(name, out var occurrences))
-                    options.values.Add(name, occurrences = []);
-                occurrences.Add(value);
-            }
-            else
-                options.values[name] = [value];
+            if (occurrences is null)
+                options.values.Add(name, occurrences = []);
+            occurrences.Add(value);
         }
         options.Validate();
         return options;
@@ -223,6 +220,8 @@ internal sealed class CliOptions
             throw new CliInputException("Search pattern must not be empty.");
         if (Command == "transcript" && Pattern?.Length == 0)
             throw Invalid("Transcript pattern must not be empty.");
+        if (Command == "transcript" && Pattern is null && Has("--ignore-case"))
+            throw Invalid("transcript --ignore-case requires a pattern.");
         Exclusive("--thread", "--rollout");
         Exclusive("--by-response", "--by-summary");
         Exclusive("--field", "--field-index", "--metadata-only");
@@ -242,8 +241,10 @@ internal sealed class CliOptions
             throw Invalid("--original cannot be combined with thumbnail sizing options.");
         if (Command == "instructions" && !Has("--window"))
             throw Invalid("--window is required.");
-        if (Command == "tokens" && Has("--cursor") && !Has("--by-response") && !Has("--by-summary"))
-            throw Invalid("tokens --cursor requires --by-response or --by-summary.");
+        if (Command == "tokens" && (Has("--cursor") || Has("--limit")) && !Has("--by-response") && !Has("--by-summary"))
+            throw Invalid("tokens --limit and --cursor require --by-response or --by-summary.");
+        if (Command == "recover" && !Has("--export-images") && (Has("--scale") || Has("--max-resolution")))
+            throw Invalid("recover --scale and --max-resolution require --export-images.");
         if (Has("--ref"))
         {
             if (new[] { "--segment", "--lines", "--turn", "--window", "--since", "--until" }.Any(Has) ||
@@ -261,10 +262,25 @@ internal sealed class CliOptions
             if (Positive.Contains(name) || name == "--max-chars" && Command != "recover")
                 Integer(name, 1);
             else if (Nonnegative.Contains(name) || name == "--max-chars")
-                Integer(name, 0, 0, name is "--before" or "--after" ? 20 : int.MaxValue);
+            {
+                int value = Integer(name, 0, 0, name is "--before" or "--after" ? 20 : int.MaxValue);
+                if (name == "--max-images" && value == 0 && Has("--export-images"))
+                    throw Invalid("--export-images cannot be combined with --max-images 0.");
+            }
         }
-        if (Has("--window") && (One("--window") != "current" || Command is "instructions" or "recover"))
-            Integer("--window", 0, minimum: 0);
+        if (One("--window") is { } window)
+        {
+            bool closed = Command is "instructions" or "recover";
+            if (window == "previous" || (window == "current" && !closed))
+                Window = new(window);
+            else if (Guid.TryParseExact(window, "D", out var id))
+                Window = new(id.ToString("D"), Id: id);
+            else if (int.TryParse(window, NumberStyles.None, CultureInfo.InvariantCulture, out int number))
+                Window = new(number.ToString(CultureInfo.InvariantCulture), Number: number);
+            else
+                throw Invalid(closed ? "--window expects a closed window number, UUID or previous."
+                    : "--window expects a non-negative number, UUID, previous or current.");
+        }
         if (One("--lines") is string lines)
         {
             if (Command is "tool-input" or "tool-output" && !lines.Contains(':'))
@@ -281,7 +297,7 @@ internal sealed class CliOptions
         Choice("--phase", "final", "commentary", "partial");
         Choice("--role", Command switch
         {
-            "transcript" => ["user", "assistant"],
+            "transcript" or "recover" => ["user", "assistant"],
             "instructions" => ["system", "developer"],
             _ => ["user", "assistant", "system", "developer", "tool"],
         });

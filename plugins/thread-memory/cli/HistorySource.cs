@@ -541,7 +541,7 @@ internal sealed class HistorySource
     private static int FollowingWindow(int previous) => previous == int.MaxValue ? previous : previous + 1;
 
     private sealed record Scope(string? Segment, string? Turn, string Origin, long First, long? Last,
-        DateTimeOffset? Since, DateTimeOffset? Until, string? Window)
+        DateTimeOffset? Since, DateTimeOffset? Until, WindowSelector? Window)
     {
         internal static Scope Read(CliOptions args)
         {
@@ -561,7 +561,7 @@ internal sealed class HistorySource
             if (since >= until)
                 throw new CliInputException("--since must be earlier than --until");
             return new Scope(args.One("--segment"), args.One("--turn"), args.One("--origin") ?? "all", first, last,
-                since, until, args.One("--window"));
+                since, until, args.Window);
         }
 
         private static DateTimeOffset? Boundary(CliOptions args, string option)
@@ -585,11 +585,9 @@ internal sealed class HistorySource
 
     private readonly record struct Boundary(int Segment, long Line);
 
-    private (Boundary? Start, Boundary? End) WindowBounds(string window)
+    private (Boundary? Start, Boundary? End) WindowBounds(WindowSelector window)
     {
-        int wanted = -1;
-        if (window != "current" && !int.TryParse(window, NumberStyles.None, CultureInfo.InvariantCulture, out wanted))
-            throw new CliInputException("--window expects a non-negative window number or current");
+        var ids = new WindowIds(Segments);
         Boundary? preceding = null;
         (Boundary? Start, Boundary? End)? result = null;
         int number = 0;
@@ -601,14 +599,14 @@ internal sealed class HistorySource
                     continue;
                 var checkpoint = new Boundary(i, row.Line);
                 number = row.Window;
-                if (number == wanted)
+                if (window.MatchesClosed(number, ids.Close(row.Payload)))
                     result = (preceding, checkpoint);
                 preceding = checkpoint;
             }
         }
-        if (window == "current")
+        if (window.MatchesOpen(ids.Current))
             return (preceding, null);
-        return result ?? throw new CliInputException($"no recorded boundary for window {window}");
+        return result ?? throw new CliInputException($"no recorded boundary for window {window.Value}");
     }
 
     internal IEnumerable<HistoryRow> Rows(bool scoped = true, bool includeToolBodies = false, Action<HistoryRow>? observe = null,
@@ -764,42 +762,49 @@ internal sealed class HistorySource
     private IEnumerable<HistoryRow> IndexedRows(HistoryIndex index, Scope scope, bool fingerprint, bool reverse = false,
         long[]? exactLines = null)
     {
+        var segment = Segments[0];
+        using var reader = new HistoryLineReader(index.File);
+        var ids = new WindowIds(Segments);
         var checkpoints = new List<(long Line, int Number)>();
         int number = 0;
+        int match = -1;
         foreach (var (line, explicitWindow) in index.Checkpoints())
         {
             number = explicitWindow ?? FollowingWindow(number);
+            Guid? id = null;
+            if (scope.Window?.Id is not null)
+            {
+                // The existing index stores boundary offsets, not window UUIDs.
+                var location = index.Rows(line, line, null, null).Single();
+                var (_, checkpoint) = ReadIndexedRecord(reader, location);
+                id = ids.Close(checkpoint.Get("payload"));
+            }
+            if (scope.Window?.MatchesClosed(number, id) == true)
+                match = checkpoints.Count;
             checkpoints.Add((line, number));
         }
         long first = scope.First;
         long? last = scope.Last;
-        if (scope.Window == "current" && checkpoints.Count > 0)
-            first = Math.Max(first, checkpoints[^1].Line + 1);
-        else if (scope.Window is { } window && window != "current")
+        if (scope.Window?.MatchesOpen(ids.Current) == true)
         {
-            if (!int.TryParse(window, NumberStyles.None, CultureInfo.InvariantCulture, out var selected))
-                throw new CliInputException("--window expects a non-negative window number or current");
-            int match = checkpoints.FindLastIndex(checkpoint => checkpoint.Number == selected);
+            if (checkpoints.Count > 0)
+                first = Math.Max(first, checkpoints[^1].Line + 1);
+        }
+        else if (scope.Window is { } window)
+        {
             if (match < 0)
-                throw new CliInputException($"no recorded boundary for window {window}");
+                throw new CliInputException($"no recorded boundary for window {window.Value}");
             if (match > 0)
                 first = Math.Max(first, checkpoints[match - 1].Line + 1);
             last = Math.Min(last ?? checkpoints[match].Line, checkpoints[match].Line);
         }
 
-        var segment = Segments[0];
-        using var reader = new HistoryLineReader(index.File);
         var candidates = exactLines is null
             ? index.Rows(first, last, scope.Since, scope.Until, reverse)
             : exactLines.SelectMany(line => index.Rows(line, line, scope.Since, scope.Until));
         foreach (var candidate in candidates)
         {
-            reader.Seek(candidate.Offset);
-            var raw = reader.ReadLine(candidate.Length);
-            if (raw.Length != candidate.Length || raw.IsEmpty || raw.Span[^1] != (byte)'\n'
-                || !TryParse(raw, out var decoded, out _) || !HistoryWire.ValidRecord(decoded, salvage: false)
-                || HistoryIndex.TimestampMicroseconds(decoded.Text("timestamp")) != candidate.TimestampMicroseconds)
-                throw new HistoryIndexUnavailable("An indexed rollout record changed.");
+            var (raw, decoded) = ReadIndexedRecord(reader, candidate);
             int checkpoint = checkpoints.BinarySearch((candidate.Line, 0), CheckpointLineComparer);
             int preceding = checkpoint >= 0 ? checkpoint - 1 : ~checkpoint - 1;
             int previous = preceding < 0 ? 0 : checkpoints[preceding].Number;
@@ -808,6 +813,18 @@ internal sealed class HistorySource
             if (scope.Selects(row))
                 yield return row;
         }
+    }
+
+    private static (ReadOnlyMemory<byte> Raw, JsonElement Decoded) ReadIndexedRecord(
+        HistoryLineReader reader, HistoryIndexLocation candidate)
+    {
+        reader.Seek(candidate.Offset);
+        var raw = reader.ReadLine(candidate.Length);
+        if (raw.Length != candidate.Length || raw.IsEmpty || raw.Span[^1] != (byte)'\n'
+            || !TryParse(raw, out var decoded, out _) || !HistoryWire.ValidRecord(decoded, salvage: false)
+            || HistoryIndex.TimestampMicroseconds(decoded.Text("timestamp")) != candidate.TimestampMicroseconds)
+            throw new HistoryIndexUnavailable("An indexed rollout record changed.");
+        return (raw, decoded);
     }
 
     private static readonly Comparer<(long Line, int Number)> CheckpointLineComparer =

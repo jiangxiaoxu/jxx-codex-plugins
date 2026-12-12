@@ -9,7 +9,7 @@ namespace ThreadMemoryCli;
 
 internal static class HistoryRecovery
 {
-    private sealed record Message(JsonObject Locator, string Key, string Text, int Chars, int ImageCount);
+    private sealed record Message(JsonObject Locator, string Role, string Key, string Text, int Chars, int ImageCount);
 
     // Retain locators and fingerprints across a window, then fetch only the selected blobs.
     private sealed record Image(JsonObject Locator, string Row, HistoryAttachment Attachment,
@@ -17,7 +17,9 @@ internal static class HistoryRecovery
 
     public static JsonObject Run(CliOptions args, HistorySource source)
     {
-        int? selectedWindow = args.Has("--window") ? args.Integer("--window", 0, minimum: 0) : null;
+        var selectedWindow = args.Window;
+        var ids = new WindowIds(source.Segments);
+        var roles = args.Many("--role");
         int maxMessages = args.Integer("--max-messages", 8, minimum: 0);
         int maxChars = args.Integer("--max-chars", 2400, minimum: 0);
         int maxImages = args.Integer("--max-images", 8, minimum: 0);
@@ -29,7 +31,7 @@ internal static class HistoryRecovery
             throw new CliInputException("Image scale must be greater than 0 and at most 1");
 
         HistorySegment primary = source.Segments[^1];
-        string status = selectedWindow.HasValue ? "window_not_found" : "no_compaction";
+        string status = selectedWindow is not null ? "window_not_found" : "no_compaction";
         JsonObject? selected = null;
         JsonObject? rollback = null;
         JsonObject? gap = null;
@@ -50,7 +52,7 @@ internal static class HistoryRecovery
                 imageHistory.Clear();
                 eventImages.Clear();
                 gap = new JsonObject { ["rollout"] = Path.GetFileName(row.Path), ["next_valid_line"] = row.Line };
-                if (!selectedWindow.HasValue && selected is not null)
+                if (selectedWindow is null && selected is not null)
                 {
                     selected = null;
                     missingMessages.Clear();
@@ -68,7 +70,7 @@ internal static class HistoryRecovery
                 imageHistory.Clear();
                 eventImages.Clear();
                 rollback = new JsonObject { ["rollout"] = Path.GetFileName(row.Path), ["line"] = row.Line };
-                if (!selectedWindow.HasValue && selected is not null)
+                if (selectedWindow is null && selected is not null)
                 {
                     selected = null;
                     missingMessages.Clear();
@@ -110,16 +112,18 @@ internal static class HistoryRecovery
             }
             else if (row.Type == "compacted")
             {
+                var id = ids.Close(row.Payload);
                 var checkpoint = new JsonObject
                 {
                     ["rollout"] = Path.GetFileName(row.Path),
                     ["compaction_line"] = row.Line,
                     ["window_number"] = row.Window,
+                    ["window_id"] = id?.ToString("D"),
                 };
                 HistoryChat.AddProvenance(row, checkpoint);
                 checkpoints.Add((JsonNode)checkpoint);
-                bool use = selectedWindow.HasValue ? selectedWindow == row.Window
-                    : row.Segment.Id == primary.Id && row.Origin == "current";
+                bool use = selectedWindow?.MatchesClosed(row.Window, id)
+                    ?? (row.Segment.Id == primary.Id && row.Origin == "current");
                 if (use)
                 {
                     selected = checkpoint;
@@ -160,7 +164,7 @@ internal static class HistoryRecovery
                     status = "ok";
                     var seenMessages = retained.Select(message => message.Key).ToHashSet(StringComparer.Ordinal);
                     for (int i = history.Count - 1; i >= 0; --i)
-                        if (seenMessages.Add(history[i].Key))
+                        if ((roles.Count == 0 || roles.Contains(history[i].Role)) && seenMessages.Add(history[i].Key))
                             missingMessages.Add(history[i]);
                     (missingImages, missingPaths) = MissingImages(imageHistory, eventImages, retainedImages);
                 }
@@ -211,7 +215,7 @@ internal static class HistoryRecovery
             text = RecordProjection.Slice(text, 0, maxChars);
         JsonObject locator = Location(row, checkpointItem);
         locator["role"] = role;
-        return new Message(locator, key, text, chars, imageCount);
+        return new Message(locator, role, key, text, chars, imageCount);
     }
 
     private static List<Image> ResponseImages(HistoryRow row, JsonElement item, JsonElement metadata,
