@@ -200,6 +200,22 @@ async Task WindowSelectors()
     ExpectLines(await Query(thread, ["windows", "--window", "previous"]));
     await ExpectError(thread, ["transcript", "--window", "previous"], "invalid_input");
 
+    string earlyFork = Guid.NewGuid().ToString();
+    string forkWindow = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, earlyFork), Record(3, "session_meta", new JsonObject
+    {
+        ["id"] = earlyFork, ["forked_from_id"] = thread, ["history_mode"] = "paginated",
+        ["context_window"] = new JsonObject { ["window_id"] = forkWindow },
+        ["history_base"] = new JsonObject
+        {
+            ["thread_id"] = thread, ["end_ordinal_exclusive"] = 3, ["end_byte_offset"] = new FileInfo(path).Length,
+        },
+    }) + Message(4, "fork reply"), utf8);
+    Require(Item(await Query(earlyFork, ["windows", "--window", "current"])).GetProperty("window_id").GetString() == forkWindow,
+        "A resumed fork without a compaction must use its own initial window ID.");
+    ExpectLines(await Query(earlyFork, ["transcript", "--window", forkWindow]), 2, 2);
+    ExpectLines(await Query(earlyFork, ["transcript", "--window", first]), 2, 2);
+
     File.AppendAllText(path, string.Concat(
         Record(3, "compacted", new JsonObject
         {
@@ -263,6 +279,23 @@ async Task WindowSelectors()
         (await Query(child, ["recover", "--window", childWindow])).GetProperty("status").GetString() == "window_not_found",
         "A synthetic boundary must not reuse the child's first open window UUID.");
     ExpectLines(await Query(child, ["transcript", "--window", childWindow]), 3);
+
+    string inherited = Guid.NewGuid().ToString();
+    string laterWindow = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, inherited), Record(4, "session_meta", new JsonObject
+    {
+        ["id"] = inherited, ["forked_from_id"] = child,
+        ["context_window"] = new JsonObject { ["window_id"] = laterWindow },
+        ["history_base"] = new JsonObject
+        {
+            ["thread_id"] = child, ["end_ordinal_exclusive"] = 4,
+            ["end_byte_offset"] = new FileInfo(RolloutPath(sessions, child)).Length,
+        },
+    }), utf8);
+    Require(Item(await Query(inherited, ["windows", "--window", "previous"])).GetProperty("window_id").ValueKind == JsonValueKind.Null &&
+        (await Query(inherited, ["recover", "--window", laterWindow])).GetProperty("status").GetString() == "window_not_found",
+        "A later fork header must not supply a UUID for the source's synthetic boundary.");
+    ExpectLines(await Query(inherited, ["transcript", "--window", childWindow]), 3);
 }
 
 async Task InstructionHistory()

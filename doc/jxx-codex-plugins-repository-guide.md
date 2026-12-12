@@ -22,7 +22,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
 | `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |
-| Thread Memory panel and cleanup | `plugins/thread-memory/panel/`, its bundled resources in `panel/assets/`, and `mcp.json`. |
+| Thread Memory panel and cleanup | `plugins/thread-memory/panel/`, its bundled resources in `panel/assets/`, and `.mcp.json`. |
 | Rollout inspection, search, recovery, and attachment export | `plugins/thread-memory/cli/`, the Thread Memory skill and references, and plugin tests. |
 | Thread Memory thumbnail decoding and encoding | `plugins/thread-memory/imaging/`, the CLI's `ThumbnailNative.cs`, and `tests/verify-media.cs`. |
 
@@ -37,6 +37,8 @@ For thread notes and local rollout queries, see [Thread Memory](thread-memory.md
 Always run `git diff --check` and the checks owned by the changed plugin. Resolve the installed validator paths instead of hard-coding a user-specific location.
 
 ### Skills and manifests
+
+If the installed plugin-creator lacks `validate_plugin.py`, the compatibility validator and its sibling `identifier_validation.py` are available in the Codex source tree at commit `985cf47a4eb6084b2ff6b30ebdb1216acda85bb4` under `codex-rs/skills/src/assets/samples/plugin-creator/scripts/`. Keep both files together. For Thread Memory, `verify-panel.cs` also checks the compatibility manifest and exercises the packaged MCP entrypoint directly.
 
 ```text
 python <skill-creator>/scripts/quick_validate.py <plugin-skill-directory>
