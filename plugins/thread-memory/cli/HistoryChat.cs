@@ -12,6 +12,7 @@ internal static partial class HistoryChat
     public static JsonObject Run(CliOptions args, HistorySource source)
     {
         string? keyword = args.Pattern;
+        var comparison = args.Has("--ignore-case") ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string? cursor = args.One("--cursor");
         int? last = args.Has("--last") ? args.Integer("--last", 0, minimum: 1) : null;
         string? phase = args.One("--phase") switch
@@ -79,7 +80,7 @@ internal static partial class HistoryChat
                 return message;
 
             string body = message["text"]!.GetValue<string>();
-            int index = body.IndexOf(keyword, StringComparison.Ordinal);
+            int index = body.IndexOf(keyword, comparison);
             if (index < 0)
                 return null;
 

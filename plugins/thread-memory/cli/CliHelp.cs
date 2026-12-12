@@ -33,6 +33,7 @@ internal static class CliHelp
         }
         return text.Append("""
             Run Thread-Memory COMMAND --help for inputs, output, and an example.
+            Use each option once unless its help allows repetition.
             Use --thread UUID (default: CODEX_THREAD_ID). Rollout queries also accept --rollout PATH.
             Rollout queries default to JSON. Memory topics and memory read return Markdown.
             Errors go to stderr. Check the CLI exit code before parsing stdout.
@@ -144,7 +145,7 @@ internal static class CliHelp
         {
             "search" => " PATTERN",
             "transcript" => " [PATTERN]",
-            "instructions" => " --window N",
+            "instructions" => " --window N|UUID|previous",
             "tool-input" or "tool-output" => " (--id ID | --cursor CURSOR)",
             "export-image" or "export-audio" => " --id ID",
             _ => "",
@@ -187,11 +188,13 @@ internal static class CliHelp
             "JSON includes segments and checkpoint_count, the total number of recorded window boundaries. The checkpoints array lists up to five recent boundaries. Use windows for the full list."),
         "lineage" => ("Trace a thread's fork ancestry and rollout sources.", ["--thread UUID"],
             "JSON fork_chain starts with the selected thread. fork_chain_end explains why the walk stopped."),
-        "windows" => ("List context windows and their rollout locations.", ["--window current"],
-            "JSON .items lists matching windows. Add --with-tokens for totals or pass next_cursor to --cursor to continue."),
+        "windows" => ("List context windows and their rollout locations.", ["--window current", "--window previous"],
+            "Each JSON item has window (number or current) and window_id (UUID or null if unknown).\n" +
+            "Time and origin filters select windows. Use tokens to count usage only for matching records."),
         "tokens" => ("Report token usage totals or page through usage details.",
             ["--window current", "--window current --by-response --limit 5"],
-            "Totals are returned by default. Add --by-response or --by-summary for .items and next_cursor.\n" +
+            "Totals accumulate usage across responses. Repeated context can count multiple times.\n" +
+            "Add --by-response or --by-summary for .items and next_cursor.\n" +
             "If responses_with_usage.total_tokens is below response_count, totals.total_tokens covers only part of the recorded usage.\n" +
             "With --cursor, repeat the same scope and the same --by-response or --by-summary mode."),
         "inventory" => ("Count rollout records by type and role.", ["--window current --limit 10"],
@@ -206,7 +209,7 @@ internal static class CliHelp
             "Context excerpts from --before or --after are in .context[].fields[].text.\n" +
             "For a pattern starting with '-', put options first and place -- before the pattern."),
         "read" => ("Read rollout records, fields, or text slices.",
-            ["--ref REF", "--window current --role user --limit 5", "--tool NAME --window current --metadata-only"],
+            ["--ref REF", "--ref REF --chars 1200:1600", "--window current --role user --limit 5", "--tool NAME --window current --metadata-only"],
             "By reference: reuse the source. With --ref omit scope, filters, field selectors, --metadata-only, and --cursor.\n" +
             "By scope: choose at most one of --field, --field-index, or --metadata-only.\n" +
             "Text is in .items[].fields[].text. For a slice or field ref, text_truncated describes the selected range.\n" +
@@ -221,17 +224,18 @@ internal static class CliHelp
             "Find candidates with search RECORDED_ID --role tool, then compare the full call_id or item_id.\n" +
             "JSON text is in .items[].text. Use --pointer for a typed .value."),
         "instructions" => ("Read system or developer messages from a window's recorded replacement history.", ["--window 2 --role developer --limit 5"],
-            "Find window numbers with windows. JSON .items[].checkpoint_item is the index accepted by --item.\n" +
+            "Find window numbers and UUIDs with windows. JSON .items[].checkpoint_item is the index accepted by --item.\n" +
             "Check .status. With ok, an empty .items array means the selection matched no instruction text.\n" +
             "With no_replacement_history, use read --window N --role system --role developer on the same source.\n" +
             "These records show messages before the boundary. Which instructions carried forward is unknown."),
         "transcript" => ("Read or search recorded user and assistant messages.",
-            ["--last 6", "--limit 6", "--limit 6 --cursor CURSOR", "\"phrase\" --role user --last 6"],
-            "Optional PATTERN matches a case-sensitive literal substring in each full message before excerpting or paging.\n" +
-            "Recent messages: --last N returns the tail, with next_cursor set to null in JSON. Omit --cursor.\n" +
-            "Forward pages: use --limit and repeat the same pattern and filters with --cursor. Omit --last.\n" +
+            ["--last 6", "--limit 6", "--limit 6 --cursor CURSOR", "\"phrase\" -i --role user --window previous --last 6"],
+            "Optional PATTERN matches literal text in the full message before paging. Matching is case-sensitive by default.\n" +
+            "Use --last N for recent messages without a --cursor. For forward pages, use --limit\n" +
+            "and pass next_cursor to --cursor with the same pattern and filters.\n" +
             "For a pattern starting with '-', put options first and place -- before the pattern.\n" +
-            "JSON .items contains messages and refs. Recorded chat can include rolled-back turns."),
+            "JSON .items may include rolled-back turns. To revisit a match in a long message,\n" +
+            "use read --ref REF --chars START:END with the item's ref, match_start and match_end."),
         "images" => ("List image metadata and image IDs without exporting files.", ["--window current --limit 5"],
             "JSON has .items and next_cursor. Pass image_id to export-image using the same source."),
         "attachments" => ("List image and audio metadata without exporting files.", ["--media audio --role user --limit 5"],
@@ -244,8 +248,10 @@ internal static class CliHelp
         "export-audio" => ("Export audio selected by attachment_id.", ["--id ID"],
             "JSON .attachments reports audio_file. Local audio is not copied.\n" +
             "Check invalid_id_count, unknown_ids, and per-item export_error."),
-        "recover" => ("Find messages and images omitted from a window's recorded replacement history.", ["--window 2 --max-images 0"],
-            "Check JSON status and candidate counts. Results show content missing verbatim from the replacement history."),
+        "recover" => ("Find messages and images omitted from a window's recorded replacement history.", ["--window previous --role user --max-images 0", "--window 2 --export-images --max-resolution 512"],
+            "Without --window, use the latest boundary written by the selected thread in its active rollout.\n" +
+            "Check JSON status and candidate_count (missing messages after role filtering, before limits).\n" +
+            "Image sizing options --scale and --max-resolution require --export-images."),
         _ => throw new InvalidOperationException($"Missing help for {command}."),
     };
 
@@ -266,9 +272,8 @@ internal static class CliHelp
         "--origin" => ("ORIGIN", "Ownership: all (default), current (own records), inherited, or unknown."),
         "--window" => command switch
         {
-            "instructions" => ("N", "Required. Use a closed window number from windows."),
-            "recover" => ("N", "Select a closed window by number. Defaults to the latest boundary written by the selected thread in its active rollout."),
-            _ => ("N|current", "Select a closed window by number or the open window with current."),
+            "instructions" or "recover" => ("N|UUID|previous", "Closed windows only. Use previous for the last one, even if inherited."),
+            _ => ("N|UUID|previous|current", "Use previous for the last closed window (even if inherited) or current for the open window."),
         },
         "--segment" => ("NAME_OR_ID", "Restrict to one rollout segment."),
         "--lines" => command is "tool-input" or "tool-output"
@@ -278,7 +283,7 @@ internal static class CliHelp
         "--limit" => command switch
         {
             "search" => ("N", "Up to N hits per page in rollout order (default: 20)."),
-            "tokens" => ("N", "Return up to N detail items per page (default: 20)."),
+            "tokens" => ("N", "Page size for --by-response or --by-summary only (default: 20)."),
             _ => ("N", "Return up to N items per page (default: 20)."),
         },
         "--cursor" => command switch
@@ -301,15 +306,16 @@ internal static class CliHelp
         "--role" => command switch
         {
             "transcript" => ("ROLE", "Choose user or assistant. Repeat for both."),
+            "recover" => ("ROLE", "Filter messages by user or assistant. Repeat for both. Images are unaffected."),
             "instructions" => ("ROLE", "Choose system or developer. Repeat for both."),
             _ => ("ROLE", "user, assistant, system, developer, or tool. Repeatable."),
         },
-        "--with-tokens" => ("", "Add token_usage totals to each returned window."),
+        "--with-tokens" => ("", "Add token_usage totals for each full window, including records outside the filters."),
         "--by-response" => ("", "Page per-response usage. Omit --by-summary."),
         "--by-summary" => ("", "Page encrypted summary counts and matched output token counts. Omit --by-response."),
         "--tool" => ("NAME", "Match the exact tool name."),
         "--regex" => ("", "Treat PATTERN as a .NET regular expression."),
-        "--ignore-case" => ("", "Match text case-insensitively (alias: -i)."),
+        "--ignore-case" => ("", "Ignore case (alias: -i). Requires PATTERN."),
         "--before" => ("N", "Context up to N physical lines before a hit in its segment (0 to 20, alias -B)."),
         "--after" => ("N", "Context up to N physical lines after a hit in its segment (0 to 20, alias -A)."),
         "--ref" => command == "read"
@@ -318,7 +324,7 @@ internal static class CliHelp
         "--metadata-only" => ("", "Show metadata and body_available. Omit --chars."),
         "--field" => ("NAME", "Read a field by name."),
         "--field-index" => ("N", "Read a field by zero-based index."),
-        "--chars" => ("START:END", "Zero-based character slice. END is exclusive."),
+        "--chars" => ("START:END", "Zero-based Unicode code points. END is exclusive."),
         "--id" => command switch
         {
             "tool-input" => ("ID|-", "Select one input_id, or read one ID from stdin."),
@@ -341,7 +347,7 @@ internal static class CliHelp
             : "Set thumbnail scale, greater than 0 and at most 1 (default: 1)."),
         "--max-resolution" => ("PIXELS", $"Cap both thumbnail dimensions (default: {HistoryMedia.DefaultResolution})."),
         "--max-images" => ("N", "Return up to N images (default: 8, 0 for text only)."),
-        "--export-images" => ("[DIR]", "Export selected image files (default directory: temporary)."),
+        "--export-images" => ("[DIR]", "Export images to DIR or a temporary folder. Incompatible with --max-images 0."),
         "--max-messages" => ("N", "Return up to N messages (default: 8, 0 for images only)."),
         _ => throw new InvalidOperationException($"Missing help for {option}."),
     };

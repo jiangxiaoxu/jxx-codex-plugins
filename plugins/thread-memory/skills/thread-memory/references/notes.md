@@ -56,6 +56,8 @@ Writes reject blank input. A write over 32 KiB exits `1`, prints `Failed [note_t
 
 Reuse the same `@target` for reads, writes, and archives to keep the thread and Codex home consistent.
 
+Merge topics when one short description can cover the situations in which you open them. Split a topic when its parts serve distinct recurring needs. Save and verify the new notes before removing details from the original. Size and age can prompt a review.
+
 For a merge, read both notes in full and keep an existing ID whose description fits the combined use. Preserve open work and unique reusable details. For a rename, read the full source and choose an unused destination ID. Write the complete destination with a description that says when to open it, read it back to verify the retained content, then update known references before archiving the source.
 
 For a standalone archive, read the obsolete or superseded topic in full, confirm no open work or unique reusable details remain, and address known references.

@@ -16,10 +16,10 @@ $ErrorActionPreference = 'Stop'
 
 Use `transcript --last 6 --max-chars 240` for recent chat. It returns up to six latest matching messages within the text budget, in rollout order. Omit `--last` for forward pagination. `--phase final` matches `.phase == "final_answer"`.
 
-Pass a phrase as a positional argument to find exact wording in chat. Matching is literal and case-sensitive, and it checks the full message before applying page limits. Excerpts are taken around the first match.
+Pass a phrase to search the full message before paging. Matching is literal and case-sensitive by default. Add `-i` or `--ignore-case` with a phrase to ignore case. Excerpts show the first match. Use `--role user` for requests, `--role assistant` for replies, or omit the role for both.
 
 ```powershell
-& $cli transcript @source '提交' --role user --last 6
+& $cli transcript @source 'Native AOT' -i --role user --last 6
 ```
 
 Use `search` for readable rollout fields, older messages kept only in events, and tool metadata. A single chat message can appear in multiple records.
@@ -37,11 +37,11 @@ Compare the record types, source paths and lines, and available turn or message 
 
 ### Scope and page results
 
-`search --limit N` and `read --limit N` start with up to N matches in rollout order. Use `--since TIME` for records at or after an ISO 8601 timestamp with a time zone, `--window current` for the open window, `--window N` for a numbered window, or `--turn ID` for one turn. Pass a non-null `next_cursor` to `--cursor` with the same source and query.
+`search --limit N` and `read --limit N` start with up to N matches in rollout order. Use `--since TIME` for records at or after an ISO 8601 timestamp with a time zone, [`--window`](#context-window-history-and-token-usage) for a context window, or `--turn ID` for one turn. Pass a non-null `next_cursor` to `--cursor` with the same source and query.
 
 The `jq` projection above keeps `next_cursor` and diagnostics. Check `missing_base_rollouts` and `damaged_records.count` before treating zero hits as definitive. `search --before N` and `--after N` count physical JSONL lines within the same segment. Nearby text is in `.context[].fields[].text`.
 
-`search`, `read`, and `transcript` can include rolled-back turns. Origin filters apply across windows. Use `--origin unknown` for ambiguous legacy records. `lineage` distinguishes a spawn parent from a fork parent. If `timestamp_origin` is `copied_at`, query the source identified by `forked_from_thread_id` or `copied_from_thread_id` for the original time.
+`search`, `read`, and `transcript` can include rolled-back turns. After a fork, query the current thread first. Use `--origin inherited` to check what carried over and `--origin unknown` for ambiguous legacy records. `lineage` distinguishes a spawn parent from a fork parent and lists fork ancestors nearest first. Treat ancestor-only hits as references. If `timestamp_origin` is `copied_at`, query the source identified by `forked_from_thread_id` or `copied_from_thread_id` for the original time.
 
 ### Discover record types
 
@@ -58,13 +58,13 @@ Pass a `ref` from `search` or JSON `transcript` to `read --ref` with the same so
 
 For a search ref, `text_truncated` means the automatic excerpt omitted part of the matching field. Use `--chars START:END` for a zero-based slice with the end excluded. On an explicit or saved slice, `text_truncated` means the budget cut the requested range.
 
-JSON `transcript` phrase results report `match_start`, `match_end`, and `text_offset` (the start of the excerpt) in Unicode code points. To read the matching passage, use `read --ref REF --chars START:END` with the message's `ref` and a range that includes the match bounds.
+JSON `transcript` phrase results report `match_start`, `match_end`, and `text_offset` (the start of the excerpt) in Unicode code points. A plain `read --ref` starts at the beginning of a transcript message. To reopen a match deep in a long message, use `--chars` with the match bounds and any surrounding text you need.
 
 ```powershell
-$messageRef = & $cli transcript @source --last 1 |
-    jq -r '.items[0].ref // empty'
-if ($messageRef) {
-    $messageRef | & $cli read @source --ref - |
+$hit = & $cli transcript @source 'Native AOT' -i --last 1 |
+    jq -r '.items[0] | select(.) | .ref, "\([0, .match_start - 200] | max):\(.match_end + 200)"'
+if ($hit) {
+    $hit[0] | & $cli read @source --ref - --chars $hit[1] |
         jq '.items[0] | {path, line, fields, text_truncated}'
 }
 ```
@@ -178,14 +178,30 @@ Check `.invalid_id_count`, `.unknown_ids`, and per-item `.export_error` in the r
 
 Codex records a Token Budget context reset in the local rollout as a `compacted` record with `replacement_history`. The reset installs the new window without generating a summary. The same queries work for windows that carry a generated summary, including older records with the needed fields. The CLI reads the recorded replacement history and does not decrypt encrypted summaries.
 
-`inspect` lists recent window boundaries. Use `windows --limit 8` for a paged list with `window`, `first_at`, `last_at`, and `compacted_at`. Pass a numbered window to `recover` or `instructions`. Window `0` can refer to an inherited initial boundary. The open window follows the latest recorded boundary and has `compacted_at: null`. Time ranges on `windows` match overlapping windows.
+`inspect` lists recent window boundaries. Use `windows --limit 8` for a paged list with `window`, `window_id`, `first_at`, `last_at`, and `compacted_at`. Time ranges on `windows` match overlapping windows.
+
+| Selector | Scope |
+| --- | --- |
+| `--window current` | The open window after the latest boundary, with `compacted_at: null`. |
+| `--window previous` | The last closed window in the selected history, even if inherited. |
+| `--window N` | A closed window by number. Window `0` can identify an inherited initial boundary. |
+| `--window UUID` | The window with that hyphenated `window_id`. Use a number or relative selector if the ID is `null`. |
+
+For a specific window, copy its UUID from Codex's `<context_window>` or the `windows` result. `instructions` and `recover` accept only closed windows.
+
+```powershell
+& $cli transcript @source --window previous --role user --last 6
+& $cli search @source --window '<window-uuid>' 'phrase' --limit 5
+```
 
 ### Recover a missing detail
 
-Use `transcript "phrase"` to find known chat wording or `search "phrase"` to inspect rollout records. `recover` compares messages and images before the selected boundary with those retained in the recorded replacement history. A historical summary can express an omitted message in different words. Without `--window`, recovery uses the latest window boundary written by the selected thread in its active rollout. Pass a recovered `image_id` to `export-image --id ID --original` for full resolution.
+Use `transcript "phrase"` to find known chat wording or `search "phrase"` to inspect rollout records. `recover` compares messages and images before the selected boundary with those retained in the recorded replacement history. A historical summary can express an omitted message in different words. Without `--window`, recovery uses the latest boundary written by the selected thread in its active rollout. Use `recover --window previous` to include inherited boundaries in the selection.
+
+Filter missing messages with `--role user` or `--role assistant`. Repeat or omit the option for both. The role filter applies before `candidate_count` and output limits. Images are independent of the message role. Use `--max-images 0` for text only.
 
 ```powershell
-& $cli recover @source --max-images 0 --max-messages 4 --max-chars 1200 |
+& $cli recover @source --window previous --role user --max-images 0 --max-messages 4 --max-chars 1200 |
     jq '{
         status, candidate_count, history_ignored_through_rollback, history_ignored_through_gap,
         missing_base_rollouts, damaged_record_count: .damaged_records.count,
@@ -195,8 +211,14 @@ Use `transcript "phrase"` to find known chat wording or `search "phrase"` to ins
 
 Check `.status`, candidate counts, and reported boundaries or gaps before reading `.messages`. If the latest boundary was followed by a rollback or gap, select the intended boundary explicitly with `--window N` or inspect the relevant records directly. If the replacement history is unavailable or incomplete, switch to a scoped history read. For malformed records, retry with `--salvage` and check `damaged_record_count`.
 
+Pass a recovered `image_id` to `export-image --id ID --original` for full resolution. For thumbnails, use `recover --export-images` with a positive image limit. Only add `--scale` or `--max-resolution` to `recover` when exporting.
+
 ### Inspect saved instructions or token counts
 
 `instructions --window N --role developer --limit 5` lists developer messages recorded in the selected window's replacement history. Use `--item N --chars 0:240` to read an excerpt by `.checkpoint_item` in the full replacement history. With `status: ok`, an empty result means no matching text. With `status: no_replacement_history`, use `read --window N --role system --role developer` to inspect earlier records from the same source. The instructions carried into the next window are unknown.
 
-`tokens --window N` reports `.totals` for recorded usage. Use `--by-response` or `--by-summary` for details. A summary count comes from the matched response that produced the summary. `null` means unavailable. Reasoning counts describe whole responses, and summary counts can overlap output totals. Use `.totals.total_tokens` for overall usage. If `.responses_with_usage.total_tokens` is smaller than `.response_count`, report the total as partial.
+`tokens` and `windows --with-tokens` accumulate model usage across responses. Repeated context can count many times. To estimate how much context your work added, compare two `get_context_remaining` readings in the same live window.
+
+`windows --with-tokens` counts each full window, even when time or origin filters select it. Use `tokens` for totals over matching records only.
+
+Use `tokens --by-response` or `tokens --by-summary` for details. Only these modes accept `--limit` and `--cursor`. A summary count comes from the matched response that produced the summary. `null` means unavailable. Reasoning counts describe whole responses, and summary counts can overlap output totals. Use `.totals.total_tokens` for overall usage. If `.responses_with_usage.total_tokens` is smaller than `.response_count`, report the total as partial.

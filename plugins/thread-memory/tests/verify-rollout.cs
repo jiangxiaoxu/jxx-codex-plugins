@@ -30,8 +30,12 @@ try
 {
     await Help();
     Console.WriteLine("Passed command help layout and usage guidance.");
+    await OptionValidation();
+    Console.WriteLine("Passed rollout option validation.");
     await IndexedHistory();
     Console.WriteLine("Passed scoped history, references, and latest messages after append.");
+    await WindowSelectors();
+    Console.WriteLine("Passed window UUIDs, previous boundaries, and open window filtering.");
     await InstructionHistory();
     Console.WriteLine("Passed instruction snapshot availability, filtering, and paging.");
     await CompactReferenceGolden();
@@ -119,6 +123,7 @@ async Task Help()
         "Source and storage:", "--salvage");
     DescribesTogether(transcript, "--last", "--cursor");
     DescribesTogether(transcript, "--phase", "assistant");
+    DescribesTogether(transcript, "--ignore-case", "PATTERN");
 
     string tokens = await HelpText("tokens", "--help");
     InOrder(tokens, "Thread-Memory tokens --window current", "Thread-Memory tokens --window current --by-response",
@@ -129,6 +134,7 @@ async Task Help()
     DescribesTogether(inspect, "segments", "checkpoint_count", "window boundaries", "checkpoints", "five");
     string windows = await HelpText("windows", "--help");
     DescribesTogether(windows, "--window", "closed window", "open window", "current");
+    DescribesTogether(windows, "--window", "UUID", "previous");
     string instructions = await HelpText("instructions", "--help");
     DescribesTogether(instructions, "system", "developer", "replacement history");
     DescribesTogether(instructions, "--item", "checkpoint_item");
@@ -136,6 +142,7 @@ async Task Help()
     string recover = await HelpText("recover", "--help");
     DescribesTogether(recover, "messages", "images", "replacement history");
     DescribesTogether(recover, "--window", "latest boundary", "selected thread", "active rollout");
+    DescribesTogether(recover, "--role", "user", "assistant");
 
     async Task<string> HelpText(params string[] arguments)
     {
@@ -161,9 +168,107 @@ async Task Help()
             $"Help should explain how {string.Join(", ", terms)} work together.");
 }
 
+async Task OptionValidation()
+{
+    string thread = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, thread), Record(1, "session_meta", new JsonObject { ["id"] = thread }), utf8);
+    await ExpectError(thread, ["transcript", "--ignore-case"], "invalid_arguments");
+    await ExpectError(thread, ["transcript", "--limit", "1", "--limit=2"], "invalid_arguments");
+    await ExpectError(thread, ["search", "needle", "-B", "1", "--before", "2"], "invalid_arguments");
+    await ExpectError(thread, ["tokens", "--limit", "1"], "invalid_arguments");
+    foreach (var mode in new[] { "--by-response", "--by-summary" })
+        ExpectLines(await Query(thread, ["tokens", mode, "--limit", "1"]));
+    await ExpectError(thread, ["recover", "--role", "tool"], "invalid_arguments");
+    await ExpectError(thread, ["recover", "--max-resolution", "64"], "invalid_arguments");
+    await ExpectError(thread, ["recover", "--scale", "0.5"], "invalid_arguments");
+    await ExpectError(thread, ["recover", "--export-images", "--max-images", "0"], "invalid_arguments");
+    await Query(thread, ["recover", "--export-images", "--scale", "0.5"]);
+}
+
+async Task WindowSelectors()
+{
+    string thread = Guid.NewGuid().ToString();
+    string path = RolloutPath(sessions, thread);
+    string first = Guid.NewGuid().ToString();
+    string middle = Guid.NewGuid().ToString();
+    string current = Guid.NewGuid().ToString();
+    File.WriteAllText(path, Record(1, "session_meta", new JsonObject
+    {
+        ["id"] = thread, ["context_window"] = new JsonObject { ["window_id"] = first },
+    }) + Message(2, "needle first"), utf8);
+    ExpectLines(await Query(thread, ["search", "needle", "--window", first]), 2);
+    ExpectLines(await Query(thread, ["windows", "--window", "previous"]));
+    await ExpectError(thread, ["transcript", "--window", "previous"], "invalid_input");
+
+    File.AppendAllText(path, string.Concat(
+        Record(3, "compacted", new JsonObject
+        {
+            ["window_number"] = 1, ["previous_window_id"] = first, ["window_id"] = middle,
+            ["replacement_history"] = new JsonArray(),
+        }),
+        Message(4, "needle middle"),
+        Record(5, "compacted", new JsonObject
+        {
+            ["window_number"] = 2, ["previous_window_id"] = middle, ["window_id"] = current,
+            ["replacement_history"] = new JsonArray(),
+        }),
+        Message(6, "needle current")), utf8);
+
+    foreach (string[] options in new string[][] { [], ["--salvage"] })
+    {
+        ExpectLines(await Query(thread, ["search", "needle", "--window", first, .. options]), 2);
+        ExpectLines(await Query(thread, ["search", "needle", "--window", middle, .. options]), 4);
+        ExpectLines(await Query(thread, ["search", "needle", "--window", "previous", .. options]), 4);
+        ExpectLines(await Query(thread, ["transcript", "--window", current, "--last", "2", .. options]), 6);
+    }
+    var windows = (await Query(thread, ["windows"])).GetProperty("items");
+    Require(windows.EnumerateArray().Select(item => item.GetProperty("window_id").GetString())
+        .SequenceEqual([first, middle, current]), "The UUIDs did not follow their window intervals.");
+    ExpectLines(await Query(thread, ["windows", "--window", "previous"]), 5);
+    ExpectLines(await Query(thread, ["windows", "--window", first]), 3);
+    Require((await Query(thread, ["recover", "--window", first])).GetProperty("compaction_line").GetInt32() == 3 &&
+        (await Query(thread, ["recover", "--window", current])).GetProperty("status").GetString() == "window_not_found",
+        "Recovery should only accept the UUID of a closed window.");
+    await ExpectError(thread, ["instructions", "--window", current], "invalid_input");
+
+    string fork = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, fork), Record(7, "session_meta", new JsonObject
+    {
+        ["id"] = fork, ["forked_from_id"] = thread,
+        ["context_window"] = new JsonObject { ["window_id"] = first },
+        ["history_base"] = new JsonObject
+        {
+            ["thread_id"] = thread, ["end_ordinal_exclusive"] = 7, ["end_byte_offset"] = new FileInfo(path).Length,
+        },
+    }), utf8);
+    Require(Item(await Query(fork, ["windows", "--window", "current"])).GetProperty("window_id").GetString() == current,
+        "A repeated initial window in a new segment must not replace a surviving compaction.");
+    ExpectLines(await Query(fork, ["transcript", "--window", first]), 2);
+    ExpectLines(await Query(fork, ["transcript", "--window", current]), 6);
+    Require((await Query(fork, ["recover"])).GetProperty("status").GetString() == "no_compaction" &&
+        (await Query(fork, ["recover", "--window", "previous"])).GetProperty("compaction_line").GetInt32() == 5,
+        "Only explicit previous recovery should select an inherited boundary in a fresh fork.");
+
+    string child = Guid.NewGuid().ToString();
+    string childWindow = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, child), Record(1, "session_meta", new JsonObject
+    {
+        ["id"] = child, ["parent_thread_id"] = thread, ["context_window"] = new JsonObject { ["window_id"] = childWindow },
+    }) + Record(2, "compacted", new JsonObject
+    {
+        ["window_number"] = 0, ["window_id"] = childWindow, ["first_window_id"] = childWindow,
+    }) + Message(3, "child message"), utf8);
+    var initial = Item(await Query(child, ["windows", "--window", "previous"]));
+    Require(initial.GetProperty("window").GetInt32() == 0 && initial.GetProperty("window_id").ValueKind == JsonValueKind.Null &&
+        (await Query(child, ["recover", "--window", childWindow])).GetProperty("status").GetString() == "window_not_found",
+        "A synthetic boundary must not reuse the child's first open window UUID.");
+    ExpectLines(await Query(child, ["transcript", "--window", childWindow]), 3);
+}
+
 async Task InstructionHistory()
 {
     string thread = Guid.NewGuid().ToString();
+    string closed = Guid.NewGuid().ToString();
     JsonObject Instruction(string role, string text) => new()
     {
         ["type"] = "message", ["role"] = role,
@@ -176,7 +281,7 @@ async Task InstructionHistory()
         Record(4, "compacted", new JsonObject { ["window_number"] = 2, ["replacement_history"] = new JsonArray() }),
         Record(5, "compacted", new JsonObject
         {
-            ["window_number"] = 3,
+            ["window_number"] = 3, ["previous_window_id"] = closed,
             ["replacement_history"] = new JsonArray(Instruction("system", "First"), Instruction("system", "Second")),
         })), utf8);
 
@@ -194,6 +299,8 @@ async Task InstructionHistory()
             "Available replacement history with no selected messages should report an empty successful page.");
 
     JsonElement first = await Query(thread, ["instructions", "--window", "3", "--limit", "1"]);
+    foreach (var selector in new[] { closed, "previous" })
+        ExpectLines(await Query(thread, ["instructions", "--window", selector]), 5, 5);
     string cursor = first.GetProperty("next_cursor").GetString()!;
     JsonElement second = await Query(thread, ["instructions", "--window", "3", "--limit", "1", "--cursor", cursor]);
     Require(Item(first).GetProperty("text").GetString() == "First" && Item(second).GetProperty("text").GetString() == "Second" &&
@@ -237,8 +344,12 @@ async Task IndexedHistory()
     ExpectLines(timed, 5);
     JsonElement windows = await Query(thread, ["windows", "--window", "current"]);
     Require(Item(windows).GetProperty("start").GetProperty("line").GetInt64() == 7 &&
+        Item(windows).GetProperty("window_id").ValueKind == JsonValueKind.Null &&
         Item(windows).GetProperty("compacted_at").ValueKind == JsonValueKind.Null,
         "The open window did not start after the last compaction.");
+    JsonElement previous = Item(await Query(thread, ["windows", "--window", "previous"]));
+    Require(previous.GetProperty("window").GetInt32() == 9 && previous.GetProperty("window_id").ValueKind == JsonValueKind.Null,
+        "Legacy windows should remain selectable by position without a UUID.");
     JsonElement recent = await Query(thread, ["transcript", "--last", "2", "--limit", "1"]);
     ExpectLines(recent, 5, 7);
     JsonElement message = Item(recent);
@@ -409,6 +520,11 @@ async Task TranscriptSearch()
     string[] filter = ["transcript", keyword, "--role", "user", "--max-chars", previewLimit.ToString()];
     JsonElement streaming = await Query(thread, filter);
     ExpectLines(streaming, 3, 6);
+    JsonElement insensitive = await Query(thread, [.. filter, "-i"]);
+    ExpectLines(insensitive, 3, 5, 6);
+    Require(Item(insensitive, 1).GetProperty("match_start").GetInt32() == 13 &&
+        Item(insensitive, 1).GetProperty("text").GetString()!.Contains(keyword.ToLowerInvariant(), StringComparison.Ordinal),
+        "Case-insensitive transcript matching should preserve literal punctuation, original text, and Unicode offsets.");
     JsonElement match = Item(streaming);
     int matchStart = prefix.EnumerateRunes().Count();
     int matchEnd = matchStart + keyword.EnumerateRunes().Count();
@@ -450,6 +566,7 @@ async Task TranscriptSearch()
         JsonElement.DeepEquals(streaming, streamedTail),
         "Streaming, indexed, and tail queries should agree on the matching messages and their excerpts.");
     ExpectLines(await Query(thread, [.. filter, "--last", "1"]), 6);
+    ExpectLines(await Query(thread, [.. filter, "--ignore-case", "--last", "2"]), 5, 6);
 }
 
 async Task ForkHistory()
@@ -890,6 +1007,14 @@ async Task RealtimeAndMcpRecovery()
         && images[0].GetProperty("line").GetInt32() == 5 && images[0].GetProperty("images")[0].GetProperty("part").GetInt32() == 2
         && images[1].GetProperty("line").GetInt32() == 6 && images[1].GetProperty("role").GetString() == "tool",
         "Recovery should include each event-only MCP image once and exclude the retained MCP image.");
+    JsonElement user = await Query(thread, ["recover", "--role", "user", "--max-messages", "1", "--max-chars", "7"]);
+    Require(user.GetProperty("candidate_count").GetInt32() == 1 && user.GetProperty("messages").GetArrayLength() == 1 &&
+        user.GetProperty("messages")[0].GetProperty("text").GetString() == "Missing" &&
+        JsonElement.DeepEquals(user.GetProperty("image_records"), images),
+        "Recovery should filter by role before counting and truncating messages, without filtering tool images.");
+    JsonElement both = await Query(thread, ["recover", "--role", "user", "--role", "assistant"]);
+    Require(JsonElement.DeepEquals(both.GetProperty("messages"), messages),
+        "Repeated recovery roles should include messages from both roles.");
     string id = images[1].GetProperty("images")[0].GetProperty("image_id").GetString()!;
     var exported = await Query(thread, ["export-image", "--id", id, "--original", "--output-dir", Path.Combine(home, "mcp-recovery")]);
     string file = exported.GetProperty("images")[0].GetProperty("original_file").GetString()!;

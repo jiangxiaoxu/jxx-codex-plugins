@@ -6,6 +6,36 @@ namespace ThreadMemoryCli;
 internal sealed record HistorySegment(
     string Path, string Id, JsonElement Header, long? EndOffset = null, long? EndOrdinal = null);
 
+internal sealed record WindowSelector(string Value, int? Number = null, Guid? Id = null)
+{
+    // Callers keep the last matching boundary, including when numbers repeat.
+    internal bool MatchesClosed(int number, Guid? id) =>
+        Value == "previous" || Number == number || (Id.HasValue && Id == id);
+
+    internal bool MatchesOpen(Guid? id) => Value == "current" || (Id.HasValue && Id == id);
+}
+
+// A compacted record ends one window and names the next one.
+internal sealed class WindowIds(IReadOnlyList<HistorySegment> segments)
+{
+    // Reverting a thread can repeat the initial header in a new segment without
+    // opening a new window. Surviving compactions take precedence over headers.
+    internal Guid? Current { get; private set; } = segments
+        .Select(segment => Read(segment.Header.Get("context_window"), "window_id"))
+        .FirstOrDefault(id => id.HasValue);
+
+    internal Guid? Close(JsonElement payload)
+    {
+        Guid? prior = Current;
+        Current = Read(payload, "window_id");
+        // A synthetic inherited window 0 can open the very ID already in the header.
+        return Read(payload, "previous_window_id") ?? (prior != Current ? prior : null);
+    }
+
+    private static Guid? Read(JsonElement value, string field) =>
+        Guid.TryParseExact(value.Text(field), "D", out var id) ? id : null;
+}
+
 internal readonly record struct HistoryCopySource(string? ForkParent, string? SpawnParent)
 {
     internal void AddTo(JsonObject result)
