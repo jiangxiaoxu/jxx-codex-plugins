@@ -193,6 +193,8 @@ Use `--window current` for the open window, `--window previous` for the last clo
 
 The initial UUID can come from `session_meta.context_window.window_id`. At a `compacted` boundary, `previous_window_id` identifies the window that just closed and `window_id` identifies the one that follows. An inherited window `0` can lack an ID even when the new thread's header identifies its own first window.
 
+Before the first recorded boundary, a fork can use the source UUID at creation and its own UUID after a cold resume. Both select the same open interval. `windows` reports the latest available header UUID. Once a boundary exists, its window ID takes precedence over later segment headers.
+
 `jq` projects missing keys as `null`. Use `has()` when the keys must exist but may legitimately be null. Use `jq -e` with a predicate that checks what the caller requires. This example requires one window item with all three time keys and a known boundary timestamp.
 
 ```powershell
@@ -373,7 +375,7 @@ From the repository root on Windows x64, use the .NET 10 SDK and Visual Studio C
 
 The release that introduces a DLL uses a DLL-only second parent with no EXE blobs. Preserve that commit during old EXE cleanup so Git can use it as common history on the next push. Keep the current remote tip available locally before pushing rewritten history; a separately uploaded tag is not a substitute for shared ancestry.
 
-When preparing a release, update the title badge in `plugins/thread-memory/panel/assets/handoffs.html` to match the version in `plugins/thread-memory/.codex-plugin/plugin.json`. The MCP panel check verifies that the first resource read serves that badge with the packaged HTML.
+When preparing a release, update the title badge in `plugins/thread-memory/panel/assets/handoffs.html` to match the version in `plugins/thread-memory/.codex-plugin/plugin.json`. The panel check verifies the compatibility manifest's `defaultPrompt` and `mcpServers`, reads `.mcp.json`, and launches the staged panel at the declared path. The first resource read must serve the badge with the packaged HTML.
 
 ```powershell
 $plugin = 'plugins/thread-memory'
@@ -401,7 +403,7 @@ if ($publishExit -ne 0) { throw "Native AOT imaging publish failed ($publishExit
 Copy-Item -LiteralPath (Join-Path $publish 'Thread-Memory-Imaging.dll') -Destination "$plugin/bin/"
 ```
 
-Run the file-based C# integration checks after packaging the native files. Each check creates an isolated Codex home. It can also take explicit executable paths after `--`.
+Run the file-based C# integration checks after packaging the native files. Each check creates an isolated Codex home. It can also take explicit executable paths after `--`. See [Skills and manifests](jxx-codex-plugins-repository-guide.md#skills-and-manifests) for the compatibility validator.
 
 ```text
 dotnet run --file plugins/thread-memory/tests/verify-rollout.cs

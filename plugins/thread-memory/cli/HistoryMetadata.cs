@@ -209,14 +209,13 @@ internal static class HistoryMetadata
             window.Add(row);
             if (row.Type != "compacted")
                 continue;
-            var id = ids.Close(row.Payload);
+            var id = ids.Close(row.Segment, row.Payload);
             if (selector is null || selector.MatchesClosed(row.Window, id))
                 yield return (window.Checkpoint(row, id), row.Cursor);
             window = new WindowPeriod(withTokens);
         }
-        var current = ids.Current;
-        if (selector is null || selector.MatchesOpen(current))
-            yield return (window.Current(source.ThreadId, current), null);
+        if (selector is null || selector.MatchesOpen(ids))
+            yield return (window.Current(source.ThreadId, ids.Current), null);
     }
 
     private sealed class WindowPeriod(bool withTokens)
@@ -332,7 +331,7 @@ internal static class HistoryMetadata
         HistoryRow? checkpoint = null;
         foreach (var row in source.Rows(scoped: false))
         {
-            if (row.Type == "compacted" && selector.MatchesClosed(row.Window, ids.Close(row.Payload)))
+            if (row.Type == "compacted" && selector.MatchesClosed(row.Window, ids.Close(row.Segment, row.Payload)))
                 checkpoint = row;
         }
         if (checkpoint is null)

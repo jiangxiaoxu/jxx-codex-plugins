@@ -112,7 +112,7 @@ internal static class HistoryRecovery
             }
             else if (row.Type == "compacted")
             {
-                var id = ids.Close(row.Payload);
+                var id = ids.Close(row.Segment, row.Payload);
                 var checkpoint = new JsonObject
                 {
                     ["rollout"] = Path.GetFileName(row.Path),

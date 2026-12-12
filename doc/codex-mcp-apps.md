@@ -4,7 +4,7 @@ Use this guide when a plugin in this marketplace needs a local Desktop view host
 
 ## Open a view from the sidebar
 
-1. Register the local stdio server in `mcp.json` at the plugin root. In the Codex compatibility manifest, point `mcpServers` at `./mcp.json`. [Plugin packaging](https://developers.openai.com/plugins/build/plugins#plugin-structure)
+1. For the Codex compatibility layout used here, register the local stdio server in `.mcp.json` at the plugin root and point `.codex-plugin/plugin.json`'s `mcpServers` at `./.mcp.json`. The portable layout uses root `plugin.json` and `mcp.json`. [Plugin packaging](https://developers.openai.com/plugins/build/plugins#plugin-structure)
 2. Register the view at a `ui://` resource URI. Return the HTML from `resources/read` with `text/html;profile=mcp-app` as its MIME type.
 3. In `tools/list`, associate the tool with the resource using `_meta.ui.resourceUri` and put a `global` entrypoint in `_meta["openai/ui"].entrypoints`. The tool accepts `{}` when Codex opens the entrypoint. Use `_meta.ui.visibility` set to `["app"]` for app-only tools. [Global entrypoint specification](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#global-entrypoint)
 

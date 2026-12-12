@@ -47,17 +47,29 @@ static string PluginDirectory([CallerFilePath] string path = "") =>
 
 static async Task VerifyPanel(string home, string panel, string cli, string plugin)
 {
+    using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(plugin, ".codex-plugin", "plugin.json")));
+    var root = manifest.RootElement;
+    string? config = root.GetProperty("mcpServers").GetString();
+    Check(config == "./.mcp.json", "The Codex compatibility manifest must point to ./.mcp.json.");
+    Check(root.GetProperty("interface").GetProperty("defaultPrompt").ValueKind is JsonValueKind.Array or JsonValueKind.String,
+        "The compatibility manifest must declare defaultPrompt as a string or an array.");
+    using var servers = JsonDocument.Parse(File.ReadAllText(Path.Combine(plugin, config!)));
+    var server = servers.RootElement.GetProperty("mcpServers").GetProperty("thread-memory");
+    string? command = server.GetProperty("command").GetString();
+    Check(server.GetProperty("type").GetString() == "stdio" && server.GetProperty("cwd").GetString() == "."
+        && command == "./bin/Thread-Memory-Panel.exe", "The MCP server must launch the packaged panel from the plugin root.");
+
     Directory.CreateDirectory(home);
     string assets = Path.Combine(plugin, "panel", "assets");
     string stagedPlugin = Path.Combine(home, "panel-package");
-    string stagedBin = Directory.CreateDirectory(Path.Combine(stagedPlugin, "bin")).FullName;
+    string stagedPanel = Path.GetFullPath(command!, stagedPlugin);
+    Directory.CreateDirectory(Path.GetDirectoryName(stagedPanel)!);
     string stagedAssets = Directory.CreateDirectory(Path.Combine(stagedPlugin, "panel", "assets")).FullName;
-    string stagedPanel = Path.Combine(stagedBin, Path.GetFileName(panel));
     File.Copy(panel, stagedPanel);
     File.Copy(Path.Combine(assets, "handoffs.html"), Path.Combine(stagedAssets, "handoffs.html"));
     File.Copy(Path.Combine(assets, "thread-memory-entrypoint.png"), Path.Combine(stagedAssets, "thread-memory-entrypoint.png"));
 
-    await using var mcp = new McpClient(stagedPanel, home);
+    await using var mcp = new McpClient(stagedPanel, home, workingDirectory: stagedPlugin);
     var initialize = await mcp.Request("initialize", new { protocolVersion = "2025-11-25" });
     Check(initialize.GetProperty("protocolVersion").GetString() == "2025-11-25"
         && initialize.GetProperty("capabilities").TryGetProperty("tools", out _)
@@ -67,8 +79,7 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
     const string uri = "ui://thread-memory/notes";
     var resource = (await mcp.Request("resources/read", new { uri })).GetProperty("contents")[0];
     string? resourceHtml = resource.GetProperty("text").GetString();
-    using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(plugin, ".codex-plugin", "plugin.json")));
-    string? version = manifest.RootElement.GetProperty("version").GetString();
+    string? version = root.GetProperty("version").GetString();
     string versionBadge = $" <span id=\"plugin-version\" class=\"meta\">v{WebUtility.HtmlEncode(version)}</span>";
     string packagedHtml = File.ReadAllText(Path.Combine(assets, "handoffs.html"));
     Check(resource.GetProperty("mimeType").GetString() == "text/html;profile=mcp-app"

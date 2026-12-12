@@ -1,7 +1,7 @@
 {
   "name": "thread-memory",
-  "version": "0.1.110",
-  "mcpServers": "./mcp.json",
+  "version": "0.1.111",
+  "mcpServers": "./.mcp.json",
   "description": "Maintain persistent Markdown thread notes and retrieve details from local rollout history.",
   "author": {
     "name": "jiangxiaoxu"
@@ -13,6 +13,7 @@
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "logo": "./assets/thread-memory-icon.png",
-    "capabilities": []
+    "capabilities": [],
+    "defaultPrompt": []
   }
 }

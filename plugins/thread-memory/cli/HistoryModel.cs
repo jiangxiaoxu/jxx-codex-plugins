@@ -12,25 +12,31 @@ internal sealed record WindowSelector(string Value, int? Number = null, Guid? Id
     internal bool MatchesClosed(int number, Guid? id) =>
         Value == "previous" || Number == number || (Id.HasValue && Id == id);
 
-    internal bool MatchesOpen(Guid? id) => Value == "current" || (Id.HasValue && Id == id);
+    internal bool MatchesOpen(WindowIds ids) => Value == "current" || (Id is Guid id && ids.IsCurrent(id));
 }
 
 // A compacted record ends one window and names the next one.
 internal sealed class WindowIds(IReadOnlyList<HistorySegment> segments)
 {
-    // Reverting a thread can repeat the initial header in a new segment without
-    // opening a new window. Surviving compactions take precedence over headers.
-    internal Guid? Current { get; private set; } = segments
-        .Select(segment => Read(segment.Header.Get("context_window"), "window_id"))
-        .FirstOrDefault(id => id.HasValue);
+    // A fresh fork can use its source's ID until a cold resume reads the fork's
+    // own header. Both identify the same interval until the first compaction.
+    private bool hasBoundary;
+    internal Guid? Current { get; private set; } = segments.Select(HeaderId).LastOrDefault(id => id.HasValue);
 
-    internal Guid? Close(JsonElement payload)
+    internal bool IsCurrent(Guid id) => Current == id || (!hasBoundary &&
+        segments.Any(segment => HeaderId(segment) == id));
+
+    internal Guid? Close(HistorySegment segment, JsonElement payload)
     {
-        Guid? prior = Current;
+        // Later fork headers cannot identify a boundary in an ancestor's rollout.
+        Guid? prior = hasBoundary ? Current : HeaderId(segment);
+        hasBoundary = true;
         Current = Read(payload, "window_id");
         // A synthetic inherited window 0 can open the very ID already in the header.
         return Read(payload, "previous_window_id") ?? (prior != Current ? prior : null);
     }
+
+    private static Guid? HeaderId(HistorySegment segment) => Read(segment.Header.Get("context_window"), "window_id");
 
     private static Guid? Read(JsonElement value, string field) =>
         Guid.TryParseExact(value.Text(field), "D", out var id) ? id : null;

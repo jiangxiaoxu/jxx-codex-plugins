@@ -599,12 +599,12 @@ internal sealed class HistorySource
                     continue;
                 var checkpoint = new Boundary(i, row.Line);
                 number = row.Window;
-                if (window.MatchesClosed(number, ids.Close(row.Payload)))
+                if (window.MatchesClosed(number, ids.Close(row.Segment, row.Payload)))
                     result = (preceding, checkpoint);
                 preceding = checkpoint;
             }
         }
-        if (window.MatchesOpen(ids.Current))
+        if (window.MatchesOpen(ids))
             return (preceding, null);
         return result ?? throw new CliInputException($"no recorded boundary for window {window.Value}");
     }
@@ -777,7 +777,7 @@ internal sealed class HistorySource
                 // The existing index stores boundary offsets, not window UUIDs.
                 var location = index.Rows(line, line, null, null).Single();
                 var (_, checkpoint) = ReadIndexedRecord(reader, location);
-                id = ids.Close(checkpoint.Get("payload"));
+                id = ids.Close(segment, checkpoint.Get("payload"));
             }
             if (scope.Window?.MatchesClosed(number, id) == true)
                 match = checkpoints.Count;
@@ -785,7 +785,7 @@ internal sealed class HistorySource
         }
         long first = scope.First;
         long? last = scope.Last;
-        if (scope.Window?.MatchesOpen(ids.Current) == true)
+        if (scope.Window?.MatchesOpen(ids) == true)
         {
             if (checkpoints.Count > 0)
                 first = Math.Max(first, checkpoints[^1].Line + 1);
