@@ -7,8 +7,6 @@ description: Save and restore a thread's checkpoint across context resets using 
 
 In each fresh PowerShell 7 shell, set `$cli = Join-Path '<directory containing this SKILL.md>' '../../bin/Thread-Memory.exe'` using the actual skill directory. Use `& $cli COMMAND --help` for options.
 
-Skip encoding checks and overrides by default. Only adjust the affected input or output encoding if you confirm a UTF-8 mismatch.
-
 Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` for another thread. Subagents start with empty notes and can read the main thread's notes with `--thread $env:CODEX_SESSION_ID`. Ordinary main-thread forks copy available notes as of fork creation on first access.
 
 ## Resume after a context reset
@@ -42,7 +40,7 @@ Update matching topics in place. [Create a topic](references/notes.md#maintain-t
 
 [Merge, split, rename, or archive topics](references/notes.md#merge-rename-or-archive-a-topic) as their uses change. Archive only when authorized and no open work or unique reusable details would be lost.
 
-`memory write --note ID` replaces the whole note with UTF-8 Markdown from stdin, including a topic's header. Read the full note before replacing it. Preserve paused work and reuse the ID and any `--thread` or `--codex-home` selectors. Remove details moved to topics from `main` only after the topic writes succeed. See [write examples](references/notes.md#maintain-topic-notes).
+`memory write --note ID` replaces the whole note with Markdown from stdin, including a topic's header. Read the full note before replacing it. Preserve paused work and reuse the ID and any `--thread` or `--codex-home` selectors. Remove details moved to topics from `main` only after the topic writes succeed. See [write examples](references/notes.md#maintain-topic-notes).
 
 ### Condense growing notes
 
