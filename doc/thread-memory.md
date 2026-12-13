@@ -365,7 +365,7 @@ Codex resolves a relative `CODEX_SQLITE_HOME` against its configured working dir
 
 The CLI loads the adjacent Native AOT `Thread-Memory-Imaging.dll` only when decoding and encoding a thumbnail for `export-image` or `recover --export-images`. Searching, listing attachments, exporting originals, and exporting audio do not load it.
 
-PowerShell 7 normally uses UTF-8 for native commands. In Windows PowerShell 5.1 or a session with custom encoding, check `$OutputEncoding.CodePage` for text sent to native stdin and `[Console]::OutputEncoding.CodePage` for captured native stdout. If either direction you use is set to a code page other than UTF-8 (`65001`), set that direction to `[Text.UTF8Encoding]::new($false)` before calling the CLI.
+In Codex PowerShell 7 shells, run the CLI without an encoding preamble. PowerShell 7 defaults to UTF-8 for text piped to native stdin, and Codex requests UTF-8 console output. If text is garbled, check `$OutputEncoding.CodePage` for piped text or `[Console]::OutputEncoding.CodePage` for captured stdout. Set only the affected encoding to `[Text.UTF8Encoding]::new($false)` if its code page differs from UTF-8 (`65001`). These pipelines do not use `[Console]::InputEncoding`.
 
 Zstandard archives are read sequentially. A scan that reaches a truncated frame reports the affected archive as `invalid_rollout`.
 

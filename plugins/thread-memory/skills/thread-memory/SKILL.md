@@ -5,7 +5,9 @@ description: Save and restore a thread's checkpoint across context resets using 
 
 # Thread Memory
 
-In each fresh PowerShell 7 shell, set `$cli = Join-Path '<directory containing this SKILL.md>' '../../bin/Thread-Memory.exe'` using the actual skill directory. Use UTF-8 native I/O and `& $cli COMMAND --help` for options.
+In each fresh PowerShell 7 shell, set `$cli = Join-Path '<directory containing this SKILL.md>' '../../bin/Thread-Memory.exe'` using the actual skill directory. Use `& $cli COMMAND --help` for options.
+
+Skip encoding checks and overrides by default. Only adjust the affected input or output encoding if you confirm a UTF-8 mismatch.
 
 Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` for another thread. Subagents start with empty notes and can read the main thread's notes with `--thread $env:CODEX_SESSION_ID`. Ordinary main-thread forks copy available notes as of fork creation on first access.
 
