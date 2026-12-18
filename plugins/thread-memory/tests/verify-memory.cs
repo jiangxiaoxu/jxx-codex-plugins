@@ -34,6 +34,9 @@ try
     SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     await VerifyFork(NewHome("fork"));
     Console.WriteLine($"Passed {scenario}.");
+    scenario = "subagent snapshots with and without copied turns, nested spawns, and isolated changes";
+    await VerifySpawn(NewHome("spawn"));
+    Console.WriteLine($"Passed {scenario}.");
     scenario = "UTF-8 note limits, compaction guidance, and rejection of empty writes";
     await VerifyBounds(NewHome("bounds"));
     Console.WriteLine($"Passed {scenario}.");
@@ -85,6 +88,61 @@ async Task VerifyFork(string home)
     AssertSaved(await Query(home, parent, ["write", "--note", "main", "--thread", child], stdin: ChildNote), ChildNote);
     AssertRead(await Query(home, child, ["read", "--note", "main"]), ChildNote);
     AssertRead(await Query(home, parent, ["read", "--note", "main"]), NewerParent);
+}
+
+async Task VerifySpawn(string home)
+{
+    string root = MakeRollout(home);
+    const string Original = "Root before spawn";
+    string originalTopic = Topic(Original, "Original Markdown");
+    AssertSaved(await Query(home, root, ["write", "--note", "main"], Original), Original);
+    await AssertTopicSaved(home, root, "shared", originalTopic, created: true);
+
+    // fork_turns=none has only a spawn parent. With all, both parent fields are present.
+    string birth = DateTime.UtcNow.ToString("O");
+    string none = MakeRollout(home, timestamp: birth, spawnParent: root);
+    string all = MakeRollout(home, root, birth, spawnParent: root);
+    const string Later = "Root after spawn";
+    string laterTopic = Topic(Later, "Updated Markdown");
+    AssertSaved(await Query(home, root, ["write", "--note", "main"], Later), Later);
+    await AssertTopicSaved(home, root, "shared", laterTopic, created: false);
+    await AssertTopicSaved(home, root, "late", laterTopic, created: true);
+
+    // Resolve an untouched intermediate agent after the root has already changed.
+    string nested = MakeRollout(home, timestamp: DateTime.UtcNow.ToString("O"), spawnParent: none);
+    foreach (string thread in new[] { nested, none, all })
+    {
+        AssertTopics(await Query(home, thread, ["topics"]), ("shared", Original));
+        await AssertNoteRead(home, thread, "main", Original);
+        await AssertNoteRead(home, thread, "shared", originalTopic);
+    }
+
+    const string Local = "Direct parent at second spawn";
+    string localTopic = Topic(Local, "Agent Markdown");
+    AssertSaved(await Query(home, none, ["write", "--note", "main"], Local), Local);
+    await AssertTopicSaved(home, none, "shared", localTopic, created: false);
+    string second = MakeRollout(home, none, DateTime.UtcNow.ToString("O"), spawnParent: none);
+    const string Final = "Direct parent after second spawn";
+    AssertSaved(await Query(home, none, ["write", "--note", "main"], Final), Final);
+    await Query(home, none, ["delete", "shared"]);
+    await AssertNoteRead(home, second, "main", Local);
+    await AssertNoteRead(home, second, "shared", localTopic);
+    AssertTopics(await Query(home, none, ["topics"]));
+    await AssertNoteRead(home, none, "main", Final);
+    await AssertNoteRead(home, nested, "main", Original);
+    await AssertNoteRead(home, all, "shared", originalTopic);
+    await AssertNoteRead(home, root, "main", Later);
+    await AssertNoteRead(home, root, "shared", laterTopic);
+
+    // Preserve an empty snapshot already initialized by an older plugin.
+    string existing = MakeRollout(home, timestamp: birth, spawnParent: root);
+    using var database = OpenMemoryDatabase(home);
+    using var sql = database.CreateCommand();
+    sql.CommandText = "INSERT INTO topic_fork_initializations (thread_id) VALUES ($thread)";
+    sql.Parameters.AddWithValue("$thread", existing);
+    sql.ExecuteNonQuery();
+    AssertTopics(await Query(home, existing, ["topics"]));
+    AssertRead(await Query(home, existing, ["read", "--note", "main"]), "");
 }
 
 async Task VerifyBounds(string home)
@@ -625,7 +683,8 @@ string NewHome(string name)
     return home;
 }
 
-static string MakeRollout(string home, string? parent = null, string timestamp = "2026-01-01T00:00:00Z")
+static string MakeRollout(string home, string? parent = null, string timestamp = "2026-01-01T00:00:00Z",
+    string? spawnParent = null)
 {
     string id = Guid.NewGuid().ToString();
     var header = new JsonObject
@@ -634,6 +693,16 @@ static string MakeRollout(string home, string? parent = null, string timestamp =
     };
     if (parent is not null)
         header["forked_from_id"] = parent;
+    if (spawnParent is not null)
+    {
+        header["parent_thread_id"] = spawnParent;
+        header["source"] = JsonSerializer.SerializeToNode(new
+        {
+            subagent = new { thread_spawn = new { parent_thread_id = spawnParent } },
+        });
+        if (parent is not null)
+            header["subagent_history_start_ordinal"] = 1;
+    }
     string path = Path.Combine(home, "sessions", $"rollout-2026-01-01T00-00-00-{id}.jsonl");
     File.WriteAllText(path, new JsonObject { ["type"] = "session_meta", ["payload"] = header }.ToJsonString() + '\n');
     return id;

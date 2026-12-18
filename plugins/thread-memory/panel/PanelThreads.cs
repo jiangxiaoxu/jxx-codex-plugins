@@ -266,7 +266,8 @@ internal static class PanelThreads
 
         var store = new HookStore(home);
         bool verifiedMain = fork is null && IsVerifiedMain(home, identifier);
-        if (verifiedMain)
+        bool? verifiedOwner = fork is null && !verifiedMain ? IsVerifiedChild(home, identifier) : verifiedMain;
+        if (verifiedOwner is true)
         {
             try
             {
@@ -317,7 +318,7 @@ internal static class PanelThreads
                 hasTopics = cutoff is long at && PanelNotes.LatestTopicTime(connection, identifier, at) is not null;
             else
             {
-                scopeAvailable = verifiedMain ? true : IsVerifiedChild(home, identifier);
+                scopeAvailable = verifiedOwner;
                 if (scopeAvailable is bool verified)
                     hasTopics = verified && PanelNotes.LatestTopicTime(connection, identifier) is not null;
             }

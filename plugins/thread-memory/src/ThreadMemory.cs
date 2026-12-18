@@ -104,13 +104,16 @@ internal static class ThreadMemory
         if (SessionFiles.String(header, "id") != threadId)
             throw new ArgumentException($"Rollout header does not identify thread {threadId}.");
 
+        // Spawn lineage is independent of whether the child forked any conversation.
+        bool subagent = IsSubagent(header);
         var parent = SessionFiles.Property(header, "forked_from_id");
+        string? parentIdText = subagent ? SessionFiles.SpawnParent(header) : SessionFiles.String(header, "forked_from_id");
         var historyBase = SessionFiles.Property(header, "history_base");
         bool attached = SessionFiles.Property(header, "attached_thread").ValueKind == JsonValueKind.True;
         bool ownHistory = historyBase.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
             || SessionFiles.String(historyBase, "thread_id") == threadId;
         bool root = (parent.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) && !attached && ownHistory;
-        if (root || IsSubagent(header))
+        if (subagent ? string.IsNullOrEmpty(parentIdText) : root)
         {
             if (initialized)
                 return null;
@@ -130,7 +133,7 @@ internal static class ThreadMemory
         {
             if (original is null)
                 throw new InvalidDataException($"Original rollout required for fork creation time of {threadId}.");
-            if (parent.ValueKind != JsonValueKind.String || !Guid.TryParse(parent.GetString(), out Guid parentId))
+            if (!Guid.TryParse(parentIdText, out Guid parentId))
                 throw new InvalidDataException($"Invalid fork parent for {threadId}.");
             forkUs = TimestampUs(SessionFiles.String(header, "timestamp"));
             parentThreadId = parentId.ToString("D");

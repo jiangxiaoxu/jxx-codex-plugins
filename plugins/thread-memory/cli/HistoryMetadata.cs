@@ -70,7 +70,7 @@ internal static class HistoryMetadata
                 ["timestamp"] = header.Get("timestamp").ToNode(),
                 ["forked_from_id"] = parent,
                 ["forked_from_ordinal_exclusive"] = ForkBoundary(current, parent),
-                ["spawned_by"] = HistorySource.SpawnParent(header),
+                ["spawned_by"] = SessionFiles.SpawnParent(header),
                 ["subagent_history_start_ordinal"] = header.Get("subagent_history_start_ordinal").ToNode(),
             });
 
@@ -143,7 +143,7 @@ internal static class HistoryMetadata
                 ["end_byte_offset"] = segment.EndOffset,
                 ["subagent_history_start_ordinal"] = segment.Header.Get("subagent_history_start_ordinal").ToNode(),
                 ["forked_from_id"] = segment.Header.Get("forked_from_id").ToNode(),
-                ["spawned_by"] = HistorySource.SpawnParent(segment.Header),
+                ["spawned_by"] = SessionFiles.SpawnParent(segment.Header),
             });
         }
         return segments;
