@@ -891,6 +891,20 @@ static async Task VerifySubagentTopicOwners(string home, string panel, string cl
     await mcp.ExpectError("handoff_read", new { thread_id = root, from_fork = early, note_id = shared }, "note_not_found");
     Check((await Topics(root, early)).GetArrayLength() == 0, "Historical topic reads must be scoped to verified subagents.");
 
+    await SaveNote(cli, home, root, "Parent at spawn");
+    string spawned = NewId();
+    AddThread(database, spawned, "New child", null, archived: false, updatedMs: 0);
+    Execute(database, "INSERT INTO thread_spawn_edges VALUES ($root, $child, 'running')",
+        ("$root", root), ("$child", spawned));
+    WriteRollout(home, spawned, timestamp: NoteUpdatedAt(home, root), source: subagent);
+    await SaveNote(cli, home, root, "Later parent note");
+    await SaveTopic(cli, home, root, shared, "Later root topic", "Later root body");
+    var spawnedMain = await mcp.Tool("handoff_read", new { thread_id = spawned });
+    Check(spawnedMain.GetProperty("summary").GetString() == "Parent at spawn"
+        && (await ReadTopic(spawned, shared)).GetProperty("body").GetString() == "Root body"
+        && ThreadIds(await mcp.Tool("handoff_children", new { thread_id = root })).Contains(spawned),
+        "The first panel read must initialize a verified child's own notes from its parent at spawn time.");
+
     Execute(database, "UPDATE backfill_state SET status = 'running' WHERE id = 1");
     Check((await mcp.Tool("handoff_read", new { thread_id = child })).GetProperty("note_available").ValueKind == JsonValueKind.Null,
         "An unavailable subagent index must leave a topic-only owner's missing main state unknown.");

@@ -506,10 +506,6 @@ internal sealed class HistorySource
             : null;
     }
 
-    internal static string? SpawnParent(JsonElement header) =>
-        header.Text("parent_thread_id") is { Length: > 0 } parent ? parent
-            : header.Get("source").Get("subagent").Get("thread_spawn").Text("parent_thread_id");
-
     internal static bool TryInstant(string? value, out DateTimeOffset instant)
     {
         instant = default;

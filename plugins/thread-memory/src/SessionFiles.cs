@@ -48,6 +48,10 @@ internal static class SessionFiles
         return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
+    internal static string? SpawnParent(JsonElement header) =>
+        String(header, "parent_thread_id") is { Length: > 0 } parent ? parent
+            : String(Property(Property(Property(header, "source"), "subagent"), "thread_spawn"), "parent_thread_id");
+
     internal static string? FindRollout(string home, string threadId, bool current = false,
         Func<string, JsonElement>? readHeader = null)
     {
