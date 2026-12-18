@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ThreadMemoryHook;
 
 namespace ThreadMemoryCli;
 
@@ -65,7 +66,7 @@ internal sealed record HistoryRow(
     internal string? Timestamp => Value.Text("timestamp");
     internal string Path => Segment.Path;
     internal HistoryCopySource? CopySource => Copied
-        ? new(Segment.Header.Text("forked_from_id"), HistorySource.SpawnParent(Segment.Header)) : null;
+        ? new(Segment.Header.Text("forked_from_id"), SessionFiles.SpawnParent(Segment.Header)) : null;
     internal string Cursor => FormattableString.Invariant($"{Segment.Id}:{Line}");
 
     internal string Ref(string kind = "record", int? index = null, int? start = null, int? end = null) =>

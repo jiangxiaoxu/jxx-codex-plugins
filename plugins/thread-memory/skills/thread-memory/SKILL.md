@@ -7,7 +7,9 @@ description: Save and restore a thread's checkpoint across context resets using 
 
 In each fresh PowerShell 7 shell, set `$cli = Join-Path '<directory containing this SKILL.md>' '../../bin/Thread-Memory.exe'` using the actual skill directory. Use `& $cli COMMAND --help` for options.
 
-Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` for another thread. Subagents start with empty notes and can read the main thread's notes with `--thread $env:CODEX_SESSION_ID`. Ordinary main-thread forks copy available notes as of fork creation on first access.
+Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` for another thread. On first note access, forks and subagents copy the immediate parent's available main and topic notes as of creation, even with `fork_turns="none"`. Later edits stay local.
+
+As a new subagent, consult notes only as needed. Use `memory topics` to select relevant topics and read `main` when you need broader context. Treat inherited plans as historical background. Follow your latest assignment and current Board decisions. Focus your own checkpoint on your assigned work.
 
 ## Resume after a context reset
 
@@ -24,7 +26,7 @@ if ($topicsExit -ne 0) { exit $topicsExit }
 exit $mainExit
 ```
 
-Follow the main note's still-relevant steps. Open topics by description with `memory read --note ID`. For long notes, [read the relevant section](references/notes.md#read-part-of-a-thread-note). To resume a subject without a reset, start with `memory topics`.
+Check the main note against the current request and, for subagents, the latest assignment and Board decisions before resuming. Open topics by description with `memory read --note ID`. For long notes, [read the relevant section](references/notes.md#read-part-of-a-thread-note). To resume a subject without a reset, start with `memory topics`.
 
 A successful empty main read means no main note has been saved. Diagnose a failed read before replacing a note. Notes survive rollback. Check saved decisions against the current request and use [rollout history](#look-up-rollout-history) if uncertain.
 
