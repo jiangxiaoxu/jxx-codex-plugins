@@ -7,9 +7,9 @@ description: Save and restore a thread's checkpoint across context resets using 
 
 In each fresh PowerShell 7 shell, set `$cli = Join-Path '<directory containing this SKILL.md>' '../../bin/Thread-Memory.exe'` using the actual skill directory. Use `& $cli COMMAND --help` for options.
 
-Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` for another thread. On first note access, forks and subagents copy the immediate parent's available main and topic notes as of creation, even with `fork_turns="none"`. Later edits stay local.
+Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` for another thread.
 
-As a new subagent, consult notes only as needed. Use `memory topics` to select relevant topics and read `main` when you need broader context. Treat inherited plans as historical background. Follow your latest assignment and current Board decisions. Focus your own checkpoint on your assigned work.
+For inherited notes, use `memory topics` to select relevant topics and read `main` for broader context as needed. Keep your checkpoint focused on your assignment.
 
 ## Resume after a context reset
 
@@ -32,11 +32,11 @@ A successful empty main read means no main note has been saved. Diagnose a faile
 
 ## Save a checkpoint before a context reset
 
-Keep the main note and relevant topics current as work progresses. Save outstanding changes before resetting. For work still in progress, preserve the references needed to check its status or resume it. If a reset is imminent, save the essential handoff first and record unfinished note compression as a next step.
+Save outstanding changes to `main` and relevant topics. For unfinished work, record the identifiers needed to check progress or resume, such as command session IDs, agent paths, and Board post IDs. If a reset is imminent, save the essential handoff first and record unfinished note compression as a next step.
 
 ## Maintain notes
 
-Keep the active goal, open requests, constraints, verified progress, relevant decisions, and next steps in `main`. Reduce completed work to conclusions and topic IDs. Link to evidence by file and symbol, commit SHA when relevant, rollout ref, search phrase, or report.
+Preserve open requests in `main` and distinguish verified progress from assumptions. Reduce completed work to conclusions and topic IDs. Link to evidence by file and symbol, commit SHA, rollout ref, search phrase, or report.
 
 Update matching topics in place. [Create a topic](references/notes.md#maintain-topic-notes) for durable details about a distinct recurring subject. Choose an ID absent from a successful directory listing and reserve `main`. Keep each `description` to one short line saying when to read it. Shorten descriptions flagged by `topic_description` in topics you maintain.
 
