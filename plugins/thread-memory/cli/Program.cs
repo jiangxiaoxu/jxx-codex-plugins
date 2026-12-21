@@ -37,8 +37,10 @@ internal static partial class Program
             if (options.Command == "memory")
             {
                 if (!Guid.TryParse(options.Thread, out var id))
-                    throw new CliInputException("memory requires --thread or CODEX_THREAD_ID with a thread UUID");
-                return Memory(options, id.ToString("D"));
+                    throw new CliInputException(options.Has("--parent")
+                        ? "--parent requires CODEX_THREAD_ID with a subagent thread UUID."
+                        : "memory requires --thread or CODEX_THREAD_ID with a thread UUID");
+                return Memory(options, id);
             }
             options.ResolveStdin();
             return Query(options);
@@ -176,9 +178,17 @@ internal static partial class Program
         _ => throw new InvalidOperationException($"Unrouted command: {options.Command}."),
     };
 
-    private static int Memory(CliOptions options, string threadId)
+    private static int Memory(CliOptions options, Guid selectedThread)
     {
         string home = options.Home;
+        string threadId = selectedThread.ToString("D");
+        if (options.Has("--parent"))
+        {
+            var header = ThreadMemory.ReadVerifiedHeader(home, threadId, ReadNoteHeader);
+            if (!Guid.TryParse(SessionFiles.SpawnParent(header), out var parent) || parent == selectedThread)
+                throw new CliInputException("--parent requires a subagent with a valid direct spawn parent.");
+            threadId = parent.ToString("D");
+        }
         var store = new HookStore(home);
         string action = options.Pattern!;
         string? noteId = options.One("--note");
@@ -211,7 +221,7 @@ internal static partial class Program
                 else
                 {
                     topic = TopicNotes.Read(store, home, threadId, noteId, readHeader: ReadNoteHeader)
-                        ?? throw MissingTopic(noteId);
+                        ?? throw MissingTopic(noteId, options.Has("--parent"));
                     savedMarkdown = topic.Markdown;
                 }
 
@@ -270,8 +280,8 @@ internal static partial class Program
         return WriteNoteReceipt("main", "saved", summary, inheritance);
     }
 
-    private static CliInputException MissingTopic(string id) =>
-        new($"No topic note with ID '{id}'. Run memory topics to list topic IDs.", "note_not_found");
+    private static CliInputException MissingTopic(string id, bool parent = false) =>
+        new($"No topic note with ID '{id}'. Run memory topics{(parent ? " --parent" : "")} to list topic IDs.", "note_not_found");
 
     private static int WriteNoteReceipt(string noteId, string action, string markdown,
         string? inheritance = null, int descriptionLength = 0)

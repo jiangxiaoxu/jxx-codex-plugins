@@ -67,7 +67,7 @@ internal static class CliHelp
                 Descriptions over {Program.TopicDescriptionNoticeCharacters} characters produce a separate warning.
                 A successful listing exits 0.
                 An empty directory displays No topic notes. Read the main note with memory read --note main.
-                """, "Thread-Memory memory topics"),
+                """, "Thread-Memory memory topics\n         Thread-Memory memory topics --parent"),
             "read" => ($"""
                 Write only the saved UTF-8 Markdown to stdout, without adding a newline.
                 Notes over {Program.NoteNoticeThresholdKiB} KiB report required compaction on stderr, marked urgent above {Program.NoteUrgentThresholdKiB} KiB.
@@ -77,6 +77,7 @@ internal static class CliHelp
                 Capture a successful topic read as $topicLines. To view only the body,
                 use $topicLines | Select-Object -Skip 3. Keep the three-line header when writing.
                 """, "Thread-Memory memory read --note main\n         Thread-Memory memory read --note output-layout" +
+                    "\n         Thread-Memory memory read --parent --note ID" +
                     "\n         Thread-Memory memory read --note ID | Select-String '^##[ \\t]+'  # List level-two headings (PowerShell)"),
             "write" => ($"""
                 Create or replace the whole note with UTF-8 Markdown from stdin. Blank input fails.
@@ -121,6 +122,9 @@ internal static class CliHelp
         };
         string noteOption = action is "read" or "write"
             ? "  --note ID          Required. Use main for the main note, or a topic ID.\n" : "";
+        string parentOption = action is null or "topics" or "read"
+            ? "  --parent           As a subagent, read the latest notes of your direct parent.\n" +
+              "                     Only for topics and read. Omit --thread.\n" : "";
         return $"""
             Usage: Thread-Memory memory {usage} [OPTIONS]
 
@@ -130,7 +134,7 @@ internal static class CliHelp
 
             Options:
             {noteOption}  --thread UUID      Select a thread (default: CODEX_THREAD_ID).
-              --codex-home PATH  Select the Codex home (default: CODEX_HOME or ~/.codex).
+            {parentOption}  --codex-home PATH  Select the Codex home (default: CODEX_HOME or ~/.codex).
               --help, -h         Show this help.
 
             Use each selector option at most once. Errors are plain text on stderr.

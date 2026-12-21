@@ -34,8 +34,11 @@ try
     SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     await VerifyFork(NewHome("fork"));
     Console.WriteLine($"Passed {scenario}.");
-    scenario = "subagent snapshots with and without copied turns, nested spawns, and isolated changes";
+    scenario = "isolated subagent notes and explicit reads of the current direct parent's notes";
     await VerifySpawn(NewHome("spawn"));
+    Console.WriteLine($"Passed {scenario}.");
+    scenario = "parent selection requires a spawn and is exclusive to read-only actions";
+    await VerifyParentSelection(NewHome("parent-selection"));
     Console.WriteLine($"Passed {scenario}.");
     scenario = "UTF-8 note limits, compaction guidance, and rejection of empty writes";
     await VerifyBounds(NewHome("bounds"));
@@ -97,52 +100,123 @@ async Task VerifySpawn(string home)
     string originalTopic = Topic(Original, "Original Markdown");
     AssertSaved(await Query(home, root, ["write", "--note", "main"], Original), Original);
     await AssertTopicSaved(home, root, "shared", originalTopic, created: true);
+    await AssertNoteRead(home, root, "main", Original);
+    await AssertNoteRead(home, root, "shared", originalTopic);
+    using var database = OpenMemoryDatabase(home);
+    using var sql = database.CreateCommand();
+    sql.CommandText = "UPDATE memory_reads SET last_read_us = 1; UPDATE topic_reads SET last_read_us = 1;";
+    Require(sql.ExecuteNonQuery() == 2, "Could not seed the parent's self-read timestamps.");
 
     // fork_turns=none has only a spawn parent. With all, both parent fields are present.
     string birth = DateTime.UtcNow.ToString("O");
     string none = MakeRollout(home, timestamp: birth, spawnParent: root);
     string all = MakeRollout(home, root, birth, spawnParent: root);
+    AssertRead(await Query(home, none, ["read", "--parent", "--note", "main"]), Original);
+    AssertRead(await Query(home, none, ["read", "--parent", "--note", "shared"]), originalTopic);
     const string Later = "Root after spawn";
     string laterTopic = Topic(Later, "Updated Markdown");
     AssertSaved(await Query(home, root, ["write", "--note", "main"], Later), Later);
     await AssertTopicSaved(home, root, "shared", laterTopic, created: false);
     await AssertTopicSaved(home, root, "late", laterTopic, created: true);
 
-    // Resolve an untouched intermediate agent after the root has already changed.
-    string nested = MakeRollout(home, timestamp: DateTime.UtcNow.ToString("O"), spawnParent: none);
-    foreach (string thread in new[] { nested, none, all })
+    foreach (string thread in new[] { none, all })
     {
-        AssertTopics(await Query(home, thread, ["topics"]), ("shared", Original));
-        await AssertNoteRead(home, thread, "main", Original);
-        await AssertNoteRead(home, thread, "shared", originalTopic);
+        AssertTopics(await Query(home, thread, ["topics"]));
+        await AssertNoteRead(home, thread, "main", "");
+        await AssertMemoryError(home, thread, ["read", "--note", "shared"], "note_not_found");
+        AssertTopics(await Query(home, thread, ["topics", "--parent"]), ("late", Later), ("shared", Later));
+        AssertRead(await Query(home, thread, ["read", "--parent", "--note", "main"]), Later);
+        AssertRead(await Query(home, thread, ["read", "--parent", "--note", "shared"]), laterTopic);
     }
+    sql.CommandText = """
+        SELECT (SELECT MAX(last_read_us) FROM memory_reads) = 1
+           AND (SELECT MAX(last_read_us) FROM topic_reads) = 1
+        """;
+    Require(sql.ExecuteScalar() is 1L, "Cross-thread reads advanced self-read timestamps.");
 
-    const string Local = "Direct parent at second spawn";
+    // The direct parent has no notes yet. Do not fall back to the root.
+    string nested = MakeRollout(home, timestamp: DateTime.UtcNow.ToString("O"), spawnParent: none);
+    AssertTopics(await Query(home, nested, ["topics", "--parent"]));
+    AssertRead(await Query(home, nested, ["read", "--parent", "--note", "main"]), "");
+    await AssertMemoryError(home, nested, ["read", "--parent", "--note", "shared"], "note_not_found");
+
+    const string Local = "Direct parent's local notes";
     string localTopic = Topic(Local, "Agent Markdown");
     AssertSaved(await Query(home, none, ["write", "--note", "main"], Local), Local);
-    await AssertTopicSaved(home, none, "shared", localTopic, created: false);
+    await AssertTopicSaved(home, none, "shared", localTopic, created: true);
     string second = MakeRollout(home, none, DateTime.UtcNow.ToString("O"), spawnParent: none);
+    foreach (string thread in new[] { nested, second })
+    {
+        AssertTopics(await Query(home, thread, ["topics", "--parent"]), ("shared", Local));
+        AssertRead(await Query(home, thread, ["read", "--parent", "--note", "main"]), Local);
+        AssertRead(await Query(home, thread, ["read", "--parent", "--note", "shared"]), localTopic);
+        AssertTopics(await Query(home, thread, ["topics"]));
+        await AssertNoteRead(home, thread, "main", "");
+    }
     const string Final = "Direct parent after second spawn";
     AssertSaved(await Query(home, none, ["write", "--note", "main"], Final), Final);
     await Query(home, none, ["delete", "shared"]);
-    await AssertNoteRead(home, second, "main", Local);
-    await AssertNoteRead(home, second, "shared", localTopic);
+    AssertRead(await Query(home, second, ["read", "--parent", "--note", "main"]), Final);
+    AssertTopics(await Query(home, second, ["topics", "--parent"]));
+    await AssertMemoryError(home, second, ["read", "--parent", "--note", "shared"], "note_not_found");
     AssertTopics(await Query(home, none, ["topics"]));
     await AssertNoteRead(home, none, "main", Final);
-    await AssertNoteRead(home, nested, "main", Original);
-    await AssertNoteRead(home, all, "shared", originalTopic);
+    AssertTopics(await Query(home, all, ["topics"]));
     await AssertNoteRead(home, root, "main", Later);
     await AssertNoteRead(home, root, "shared", laterTopic);
 
-    // Preserve an empty snapshot already initialized by an older plugin.
+    // Preserve both empty and populated snapshots saved by an older plugin.
+    string empty = MakeRollout(home, timestamp: birth, spawnParent: root);
     string existing = MakeRollout(home, timestamp: birth, spawnParent: root);
-    using var database = OpenMemoryDatabase(home);
-    using var sql = database.CreateCommand();
-    sql.CommandText = "INSERT INTO topic_fork_initializations (thread_id) VALUES ($thread)";
+    sql.CommandText = """
+        INSERT INTO topic_fork_initializations (thread_id) VALUES ($empty), ($thread);
+        INSERT INTO memory_revisions (thread_id, summary, updated_us, effective_us) VALUES ($thread, $original, 1, 2);
+        INSERT INTO topic_revisions (thread_id, note_id, description, markdown, updated_us, effective_us)
+            VALUES ($thread, 'shared', $original, $topic, 1, 2);
+        """;
+    sql.Parameters.AddWithValue("$empty", empty);
     sql.Parameters.AddWithValue("$thread", existing);
+    sql.Parameters.AddWithValue("$original", Original);
+    sql.Parameters.AddWithValue("$topic", originalTopic);
     sql.ExecuteNonQuery();
-    AssertTopics(await Query(home, existing, ["topics"]));
-    AssertRead(await Query(home, existing, ["read", "--note", "main"]), "");
+    AssertTopics(await Query(home, empty, ["topics"]));
+    await AssertNoteRead(home, empty, "main", "");
+    AssertRead(await Query(home, existing, ["read", "--parent", "--note", "main"]), Later);
+    AssertTopics(await Query(home, existing, ["topics"]), ("shared", Original));
+    await AssertNoteRead(home, existing, "main", Original);
+    await AssertNoteRead(home, existing, "shared", originalTopic);
+}
+
+async Task VerifyParentSelection(string home)
+{
+    string root = MakeRollout(home);
+    string birth = DateTime.UtcNow.ToString("O");
+    string fork = MakeRollout(home, root, birth);
+    string malformed = MakeRollout(home, root, birth, spawnParent: "invalid UUID");
+    foreach (string thread in new[] { root, fork, malformed, "", "invalid UUID" })
+        await AssertMemoryError(home, thread, ["topics", "--parent"], "invalid_input");
+
+    // Local operations must work even if the spawn parent has no available rollout.
+    string missing = Guid.NewGuid().ToString();
+    string isolated = MakeRollout(home, missing, birth, spawnParent: missing);
+    AssertTopics(await Query(home, isolated, ["topics"]));
+    AssertSaved(await Query(home, isolated, ["write", "--note", "main"], "Local"), "Local");
+    await AssertNoteRead(home, isolated, "main", "Local");
+
+    string child = MakeRollout(home, timestamp: birth, spawnParent: root);
+    await AssertMemoryError(home, child, ["topics", "--parent", "--thread", root], "invalid_arguments", 2);
+    await AssertMemoryError(home, child, ["--thread", child, "read", "--parent", "--note", "main"], "invalid_arguments", 2);
+    await AssertMemoryError(home, child, ["read", "--parent"], "invalid_arguments", 2);
+    await AssertMemoryError(home, child, ["topics", "--parent", "--parent"], "invalid_arguments", 2);
+    await AssertMemoryError(home, child, ["topics", $"--parent={root}"], "invalid_arguments", 2);
+    await AssertMemoryError(home, child, ["write", "--parent", "--note", "main"], "invalid_arguments", 2, stdin: "Replacement");
+    await AssertMemoryError(home, child, ["delete", "shared", "--parent"], "invalid_arguments", 2);
+    foreach (string action in new[] { "topics", "read", "write", "delete" })
+    {
+        string help = await Query(home, child, [action, "--help"]);
+        Require(help.Contains("--parent", StringComparison.Ordinal) == (action is "topics" or "read"),
+            $"Unexpected --parent availability in memory {action} help.");
+    }
 }
 
 async Task VerifyBounds(string home)

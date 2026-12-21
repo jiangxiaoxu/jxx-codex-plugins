@@ -16,7 +16,7 @@ internal sealed class CliOptions
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly HashSet<string> Switches = [
         "--salvage", "--with-tokens", "--by-response", "--by-summary", "--metadata-only",
-        "--regex", "--ignore-case", "--original"
+        "--regex", "--ignore-case", "--original", "--parent"
     ];
     private static readonly HashSet<string> Nonnegative = [
         "--before", "--after", "--field-index", "--item", "--max-images", "--max-messages"
@@ -24,7 +24,7 @@ internal sealed class CliOptions
     private static readonly HashSet<string> Positive = ["--limit", "--last", "--budget-chars", "--max-resolution"];
     private static readonly Dictionary<string, string> Commands = new(StringComparer.Ordinal)
     {
-        ["memory"] = "--thread --codex-home --note",
+        ["memory"] = "--thread --parent --codex-home --note",
         ["inspect"] = Source,
         ["lineage"] = Source,
         ["windows"] = $"{Source} {Time} {Page} --window --with-tokens",
@@ -202,6 +202,9 @@ internal sealed class CliOptions
         {
             if (Pattern is null)
                 throw Invalid("memory requires topics, read, write, or delete.");
+            Exclusive("--thread", "--parent");
+            if (Has("--parent") && Pattern is not ("topics" or "read"))
+                throw Invalid("--parent is available only for memory topics and memory read.");
             if (Pattern is "read" or "write")
             {
                 if (string.IsNullOrWhiteSpace(One("--note")))
