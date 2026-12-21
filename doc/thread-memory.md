@@ -303,7 +303,7 @@ Unavailable values are `null`. After a reset, counts start over even if the same
 After a matching tool succeeds, Codex runs the [PostToolUse hook](../plugins/thread-memory/hooks/hooks.json) asynchronously. Codex may deliver the estimate to the calling thread on a later turn. The report in `hookSpecificOutput.additionalContext` contains only usage figures.
 
 ```text
-<context_window_usage>Estimated usage: 325,000 / 828,400 tokens (39.2% used). 503,400 tokens remaining.</context_window_usage>
+<context_window_usage>Estimated usage: 325,000 / 828,400 tokens (39.2% used).</context_window_usage>
 ```
 
 The first valid observation for each `thread_id` and `window_id` pair is silent. It starts the clock and uses the window's `initial_tokens` as the growth baseline. A later tool call triggers a report only when at least three minutes have elapsed and `used_tokens` has grown by at least 20,000. Each report resets both baselines to the current time and `used_tokens`. The hook stores them in the optional `usage_snapshots` table in `$CODEX_HOME/state/plugins/thread-memory/handoff.sqlite3`. The panel removes these rows during deleted-thread cleanup.

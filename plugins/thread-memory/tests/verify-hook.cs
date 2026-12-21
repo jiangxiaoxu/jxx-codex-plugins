@@ -49,14 +49,14 @@ try
     string[] responses = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Invoke(request)));
     var messages = responses.Where(response => response.Length > 0).ToArray();
     Require(messages.Length == 1, $"Expected one concurrent notification. Got {messages.Length}.");
-    VerifyUsage(messages[0], "100,000", "25.0", "300,000");
+    VerifyUsage(messages[0], "100,000", "25.0");
     Usage(path, 5, 119_000, 120_000);
     await Silent(request, "another qualifying growth during the cooldown");
     Age(session, window, 100_000);
     Usage(path, 6, 119_000, 119_999);
     await Silent(request, "19,999 tokens since the last report");
     Usage(path, 7, 129_000, 130_000);
-    VerifyUsage(await Invoke(request), "130,000", "32.5", "270,000");
+    VerifyUsage(await Invoke(request), "130,000", "32.5");
 
     // The same session and window IDs must still have separate per-thread baselines.
     string child = Guid.NewGuid().ToString();
@@ -65,7 +65,7 @@ try
     Usage(childPath, 3, 180_000, 200_000);
     await Silent(childRequest, "the child's first observation despite 20,000 tokens of growth");
     Age(child, window, 180_000);
-    VerifyUsage(await Invoke(childRequest, registeredCommand), "200,000", "50.0", "200,000");
+    VerifyUsage(await Invoke(childRequest, registeredCommand), "200,000", "50.0");
     Age(session, window, 130_000);
 
     string next = Guid.NewGuid().ToString();
@@ -77,7 +77,7 @@ try
     Usage(path, 9, 220_000, 240_000);
     await Silent(request, "a new window in the same turn");
     Age(session, next, 220_000);
-    VerifyUsage(await Invoke(request), "240,000", "60.0", "160,000");
+    VerifyUsage(await Invoke(request), "240,000", "60.0");
 
     // A late background completion must respect the panel's cleared-thread marker.
     using (var db = OpenUsage())
@@ -143,10 +143,9 @@ async Task VerifyInvalidInputs(string path)
     Require((long)command.ExecuteScalar()! == 1, "Invalid observations created extra usage baselines.");
 }
 
-static void VerifyUsage(string response, string used, string percent, string remaining)
+static void VerifyUsage(string response, string used, string percent)
 {
-    string text = $"<context_window_usage>Estimated usage: {used} / 400,000 tokens ({percent}% used). " +
-        $"{remaining} tokens remaining.</context_window_usage>";
+    string text = $"<context_window_usage>Estimated usage: {used} / 400,000 tokens ({percent}% used).</context_window_usage>";
     var expected = JsonSerializer.SerializeToElement(new
     {
         hookSpecificOutput = new { hookEventName = "PostToolUse", additionalContext = text },
