@@ -149,9 +149,10 @@ async Task VerifySpawn(string home)
     AssertTopics(await Query(home, nested, ["topics", "--parent"]));
     AssertRead(await Query(home, nested, ["read", "--parent", "--note", "main"]), "");
     await AssertMemoryError(home, nested, ["read", "--parent", "--note", "shared"], "note_not_found");
-    CliResult parentRead = await Invoke(home, nested, ["read", "--parent", "--note", "shared", "--note", "main"], stdin: null);
+    CliResult parentRead = await Invoke(home, nested,
+        ["read", "--parent", "--note", "shared", "--note", "main", "--note", "other"], stdin: null);
     Require(parentRead.ExitCode == 1 && parentRead.Stdout == "## Note `main`\n\n" &&
-        parentRead.Stderr.Contains("memory topics --parent", StringComparison.Ordinal),
+        parentRead.Stderr == "Failed [note_not_found]: Missing 'shared', 'other'. Run memory topics --parent.\n",
         "A missing parent topic should keep the parent lookup hint and the empty parent main section.");
 
     const string Local = "Direct parent's local notes";
@@ -423,6 +424,9 @@ async Task VerifyCombinedReads(string home)
 {
     string thread = MakeRollout(home);
     AssertTopics(await Query(home, thread, ["overview"]));
+    string mainOnly = MakeRollout(home);
+    AssertSaved(await Query(home, mainOnly, ["write", "--note", "main"], "Saved main"), "Saved main");
+    AssertRead(await Query(home, mainOnly, ["overview"]), "No topic notes.\n\nSaved main");
     string first = Topic("First topic", "目录\r\n\r\n", newline: "\r\n");
     string second = Topic("Second topic", "No final newline.");
     await AssertTopicSaved(home, thread, "first", first, created: true);
@@ -467,7 +471,18 @@ async Task VerifyCombinedReads(string home)
 
     AssertRead(await Query(home, thread, ["read", "--note", "second", "--note=first", "--note=second"]),
         $"## Note `second`\n\n{second}\n\n## Note `first`\n\n{first}\n\n## Note `second`\n\n{second}");
-    await AssertMemoryError(home, thread, ["read", "--note", "missing", "--note", "absent"], "note_not_found");
+    CliResult missing = await Invoke(home, thread,
+        ["read", "--thread", mainOnly, "--note", "missing", "--note", "absent", "--note", "missing"], stdin: null);
+    Require(missing.ExitCode == 1 && missing.Stdout.Length == 0 &&
+        missing.Stderr == $"Failed [note_not_found]: Missing 'missing', 'absent'. Run memory topics --thread {mainOnly}.\n",
+        $"Missing IDs should be listed once in request order with one lookup hint: {missing.Stderr}");
+
+    string[] ids = Enumerable.Range(0, 8).Select(i => new string('x', 63) + i).ToArray();
+    CliResult many = await Invoke(home, thread,
+        ["read", "--note", "main", .. ids.Select(id => $"--note={id}")], stdin: null);
+    Require(many.ExitCode == 1 && many.Stdout == $"## Note `main`\n\n{Main}" &&
+        many.Stderr == $"Failed [note_not_found]: Missing '{string.Join("', '", ids)}'. Run memory topics.\n",
+        $"A long list of missing IDs should remain complete: {many.Stderr}");
 }
 
 async Task VerifyTopicGuidance(string home)
@@ -800,8 +815,8 @@ static void AssertTopics(string markdown, params (string Id, string Description)
 {
     string body = expected.Length == 0
         ? "No topic notes.\n"
-        : "\n" + string.Concat(expected.Select(topic => $"- `{topic.Id}` — {topic.Description}\n"));
-    Require(markdown == "## Topic notes\n" + body,
+        : "## Topic notes\n\n" + string.Concat(expected.Select(topic => $"- `{topic.Id}` — {topic.Description}\n"));
+    Require(markdown == body,
         "The topic directory did not return the expected Markdown with a single trailing newline.");
 }
 

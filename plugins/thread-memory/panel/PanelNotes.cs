@@ -16,7 +16,6 @@ internal sealed record PanelNote(string ThreadId, string? Markdown, string? Upda
             ["thread_id"] = ThreadId,
             ["note_id"] = Id,
             ["description"] = Description,
-            ["summary"] = Markdown,
             ["markdown"] = Markdown,
             ["body"] = body,
             ["summary_html"] = string.IsNullOrEmpty(body) ? null : NoteMarkdown.Render(body),

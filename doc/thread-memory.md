@@ -53,11 +53,11 @@ Use the descriptions to select topics. For example, to review both notes in this
 
 With multiple `--note` options, `memory read` returns successful reads in argument order, including repeated IDs. Each section starts with a heading such as `` ## Note `note-lifecycle` ``, followed by a blank line and the stored Markdown. The CLI inserts two line feeds between sections. An unsaved `--note main` gets a heading and blank line too.
 
-If a directory or note read fails, `memory overview` and multi-note reads keep successful results on stdout, report errors on stderr, and exit `1`. An overview that can read only the main note returns that text alone. A missing topic reports `note_not_found` and later notes still load. Check stderr before interpreting a partial result.
+If a directory or note read fails, `memory overview` and multi-note reads keep successful results on stdout, report errors on stderr, and exit `1`. An overview that can read only the main note returns that text alone. A batch read continues past missing topics, then reports each distinct missing ID in one `note_not_found` error with a single lookup hint for the selected thread. Check stderr before interpreting a partial result.
 
 With one `--note ID`, `memory read` writes the stored UTF-8 Markdown to stdout without adding a heading or line ending. Use this form to capture a note for editing. Reading an unsaved main note alone with `--note main` succeeds with empty stdout.
 
-`memory topics` writes `## Topic notes`, then a blank line and one bullet per topic. When empty, it writes `No topic notes.` immediately below the heading. The directory ends with one newline.
+`memory topics` and `memory overview` show only `No topic notes.` for an empty directory. A populated directory starts with `## Topic notes`, then a blank line and one bullet per topic. The directory ends with one newline.
 
 Both `memory topics` and `memory overview` send directory warnings to stderr. The `note_size` warnings list topics above 20 KiB by ID and size, largest first, with an urgent group above 26 KiB. Condense and save the listed topics when their maintenance is in scope, starting with the urgent ones. Both commands also flag descriptions over 120 Unicode characters. Use a short, single-line description that says when to open the topic. The 120-character threshold is advisory.
 
@@ -105,6 +105,8 @@ Open **Thread Memory** from Codex Desktop's sidebar to browse, read, and copy no
 First select a main thread, then choose **/root** or a subagent in its thread list. The reader opens that thread's **Main note**. Click a topic ID in the same button group to switch notes. A thread with only topic notes has an empty main note. Use a verified main-thread UUID to open an empty thread. On wide panels the main-thread list, thread picker, and reader appear side by side. Narrow panels put the thread picker above the reader and offer **Back to main threads**.
 
 The note browser is read-only. Use `memory write --note ID` in the CLI to create or change a note and `memory delete ID` to archive a single topic.
+
+The panel reads the complete saved note from `handoff_read`'s `markdown` field for copying and source view. The `body` and `summary_html` fields provide the plain Markdown body and rendered HTML for display.
 
 The thread picker uses Codex's indexed spawn relationships to find descendants with saved main or topic notes. It shows canonical agent paths such as `/root/principal_language` and uses a short thread ID when the path is unavailable. Search subagents by agent path or thread UUID. Below the note buttons, the selected note's status bar shows **Last written**, **Last read**, and **Size**. Size counts the complete Markdown in UTF-8, including a topic's header. The reading area below the divider starts with the note ID and any topic description, followed by the rendered Markdown body. Link destinations, image references, and embedded HTML are displayed as text. **Copy note** copies the complete Markdown, including a topic's header. **Thread ID** opens a popover without moving the note.
 

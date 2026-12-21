@@ -86,7 +86,7 @@ internal static class CliHelp
                 If any read fails, the CLI keeps other results on stdout, reports errors on stderr, and exits 1.
                 Notes over {Program.NoteNoticeThresholdKiB} KiB report required compaction on stderr, marked urgent above {Program.NoteUrgentThresholdKiB} KiB.
                 A successful read exits 0.
-                Find topic IDs and descriptions with memory topics. An unknown topic ID fails with note_not_found.
+                Missing IDs share one note_not_found error and a memory topics lookup hint.
                 Capture a successful single-topic read as $topicLines. To view only the body,
                 use $topicLines | Select-Object -Skip 3. Keep the three-line header when writing.
                 """, "Thread-Memory memory read --note main\n         Thread-Memory memory read --note output-layout" +
