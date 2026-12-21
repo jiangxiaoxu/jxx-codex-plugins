@@ -1,0 +1,359 @@
+#:property PublishAot=false
+
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+if (args.Length > 1)
+{
+    Console.Error.WriteLine("Usage: dotnet run --file verify-panel-hook.cs -- [panel.exe]");
+    return 2;
+}
+
+const string market = "jxx-codex-plugins";
+const string source = "https://github.com/jiangxiaoxu/jxx-codex-plugins.git";
+const string pluginId = "thread-memory@" + market;
+const string key = pluginId + ":hooks/hooks.json:post_tool_use:0:0";
+const string manifest = ".codex-plugin/plugin.json", hooks = "hooks/hooks.json", panel = "bin/Thread-Memory-Panel.exe";
+string plugin = PluginDirectory();
+string version = ReadJson(Path.Combine(plugin, manifest))["version"]!.GetValue<string>();
+string newer = $"{Version.Parse(version).Major + 1}.0.0";
+string command = ReadJson(Path.Combine(plugin, hooks))["hooks"]!["PostToolUse"]![0]!["hooks"]![0]!["command"]!.GetValue<string>();
+string home = Directory.CreateTempSubdirectory("tm-").FullName;
+string installed = Path.Combine(home, "plugins", "cache", market, "thread-memory", version);
+string checkout = Path.Combine(home, ".tmp", "marketplaces", market);
+string snapshot = Path.Combine(checkout, "plugins", "thread-memory");
+string config = Path.Combine(home, "config.toml");
+string declaration = Hash('a');
+string marketConfig = $"[marketplaces.{market}]\nsource_type = \"git\"\nsource = \"{source}\"\n";
+string trustedConfig = marketConfig + $"[hooks.state.\"{key}\"]\ntrusted_hash = \"{declaration}\"\ntrusted_content_hash = \"{Hash('c')}\"\n";
+var hook = new JsonObject
+{
+    ["key"] = key, ["pluginId"] = pluginId, ["source"] = "plugin", ["sourcePath"] = Path.GetFullPath(hooks, installed),
+    ["eventName"] = "postToolUse", ["handlerType"] = "command", ["matcher"] = ".*", ["async"] = true, ["timeoutSec"] = 10,
+    ["command"] = command,
+    ["enabled"] = true, ["isManaged"] = false, ["trustStatus"] = "untrusted", ["currentHash"] = declaration + "/" + Hash('b'),
+};
+var check = new { action = "check" };
+int writes = 0, upgrades = 0, changeAfterLists = 0;
+var upgradeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var finishUpgrade = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+string serverHome = home, writeStatus = "ok";
+bool confirm = true, partialUpgrade = false;
+try
+{
+    foreach (string file in new[] { manifest, hooks, panel, "bin/Thread-Memory.exe" })
+    {
+        string path = file == panel && args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(plugin, file);
+        File.Copy(path, Target(installed, file));
+        File.Copy(path, Target(snapshot, file));
+    }
+    const string catalog = ".agents/plugins/marketplace.json";
+    File.Copy(Path.GetFullPath(catalog, Path.Combine(plugin, "../..")), Target(checkout, catalog));
+    string revision = new('a', 40);
+    File.WriteAllText(Target(checkout, ".git/HEAD"), revision + "\n");
+    File.WriteAllText(Target(checkout, ".codex-marketplace-install.json"), JsonSerializer.Serialize(
+        new { source_type = "git", source, revision, ref_name = (string?)null, sparse_paths = Array.Empty<string>() }));
+    File.WriteAllText(config, marketConfig);
+
+    using var stop = new CancellationTokenSource();
+    using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+    listener.Bind(new UnixDomainSocketEndPoint(Target(home, "app-server-control/app-server-control.sock")));
+    listener.Listen(4);
+    Task service = Serve(listener, stop.Token);
+    try
+    {
+        await RunPanel(FirstApproval);
+        await RunPanel(VerifyUpdates);
+    }
+    finally
+    {
+        stop.Cancel();
+        try { await service; }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    }
+    Console.WriteLine("Thread Memory panel hook and marketplace checks passed.");
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error);
+    return 1;
+}
+finally
+{
+    Directory.Delete(home, recursive: true);
+}
+
+async Task FirstApproval(Call call)
+{
+    await call(check, "review", auto: false);
+    foreach (object invalid in new object[] { new { action = "approve" }, new { action = "other" }, new { action = 1 },
+        new { action = "set_auto", enabled = "yes" }, new { action = "check", key = "other" } })
+        await call(invalid, "error");
+    await call(check, "review", auto: false);
+    var review = await call(new { action = "set_auto", enabled = true }, "review", auto: true);
+    var approve = Approve(review);
+    await call(new { action = "approve", review_id = review["review_id"], currentHash = Hash('c') }, "error");
+    hook["enabled"] = false;
+    await call(approve, "disabled");
+    hook["enabled"] = true;
+    approve = Approve(await call(check, "review"));
+    changeAfterLists = 2;
+    await call(approve, "unavailable");
+    approve = Approve(await call(check, "review"));
+    hook["currentHash"] = declaration + "/" + Hash('c');
+    await call(approve, "review");
+    await call(new { action = "set_auto", enabled = false }, "review", auto: false);
+    review = await call(check, "review", auto: false);
+    await call(Approve(review), "approved", write: true);
+    await call(check, "trusted", auto: false);
+
+    // Model the previous version's native trust record and a changed bundle.
+    hook["trustStatus"] = "modified";
+    hook["currentHash"] = declaration + "/" + Hash('d');
+    File.WriteAllText(config, trustedConfig);
+    await call(check, "review", auto: false);
+    await call(new { action = "set_auto", enabled = true }, "approved", auto: true, write: true);
+}
+
+async Task VerifyUpdates(Call call)
+{
+    hook["trustStatus"] = "modified";
+    hook["currentHash"] = declaration + "/" + Hash('e');
+    await call(new { marketplaceName = "other" }, "error", update: Update.Reject);
+    await call(new { }, "current", update: Update.Send);
+    partialUpgrade = true;
+    await call(new { }, "unavailable", update: Update.Send);
+    partialUpgrade = false;
+    hook["enabled"] = false;
+    await call(check, "disabled", auto: true);
+    hook["enabled"] = true;
+    hook["isManaged"] = true;
+    await call(check, "managed");
+    hook["isManaged"] = false;
+    serverHome = checkout;
+    await call(check, "unavailable");
+    serverHome = home;
+
+    foreach (var (field, value) in new[] { ("command", "other"), ("pluginId", "other"), ("sourcePath", Path.Combine(snapshot, hooks)),
+        ("currentHash", "invalid"), ("key", key + ":1") })
+    {
+        var original = hook[field];
+        hook[field] = value;
+        await call(check, "unavailable");
+        hook[field] = original;
+    }
+    File.WriteAllText(config, trustedConfig.Replace(declaration, Hash('f')));
+    await call(check, "review");
+    File.WriteAllText(config, trustedConfig.Replace(source, source + ".other"));
+    await call(check, "review");
+    await call(new { }, "unavailable", update: Update.Reject);
+    File.WriteAllText(config, marketConfig);
+    await call(check, "review");
+    File.WriteAllText(config, trustedConfig);
+
+    string head = Path.Combine(checkout, ".git/HEAD");
+    string snapshotManifest = Path.Combine(snapshot, manifest);
+    string cli = Path.Combine(snapshot, "bin/Thread-Memory.exe");
+    foreach (string file in new[] { head, snapshotManifest, cli })
+    {
+        byte[] original = File.ReadAllBytes(file);
+        if (file == head) File.WriteAllText(file, new string('b', 40));
+        if (file == snapshotManifest) File.WriteAllText(file, File.ReadAllText(file).Replace(version, newer));
+        if (file == cli)
+        {
+            using var executable = File.OpenWrite(file);
+            executable.WriteByte((byte)(original[0] ^ 1));
+        }
+        await call(check, "review");
+        if (file == cli) await call(new { }, "unavailable", update: Update.Send);
+        File.WriteAllBytes(file, original);
+    }
+
+    changeAfterLists = 2;
+    await call(check, "unavailable");
+    writeStatus = "okOverridden";
+    await call(check, "unavailable", write: true);
+    writeStatus = "ok";
+    confirm = false;
+    await call(check, "unavailable", write: true);
+    confirm = true;
+    await call(check, "approved", auto: true, write: true);
+    await call(check, "trusted");
+    await call(new { action = "set_auto", enabled = false }, "trusted", auto: false);
+
+    // The marketplace may already have advanced while the new cache entry is still being populated.
+    File.WriteAllText(snapshotManifest, File.ReadAllText(snapshotManifest).Replace(version, newer));
+    var pending = await call(new { }, "pending", update: Update.Send);
+    string newCache = Path.Combine(Path.GetDirectoryName(installed)!, newer);
+    foreach (string file in Directory.EnumerateFiles(snapshot, "*", SearchOption.AllDirectories))
+        File.Copy(file, Target(newCache, Path.GetRelativePath(snapshot, file)));
+    var updated = await call(new { }, "updated", update: Update.Send);
+    foreach (var result in new[] { pending, updated })
+        Check(result["message"]!.GetValue<string>().Contains(newer), $"Missing marketplace version: {result}");
+}
+
+async Task RunPanel(Func<Call, Task> verify)
+{
+    var info = new ProcessStartInfo(Path.Combine(installed, panel))
+    {
+        WorkingDirectory = installed, UseShellExecute = false, CreateNoWindow = true,
+        RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+        StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
+    };
+    info.Environment["CODEX_HOME"] = info.Environment["CODEX_SQLITE_HOME"] = home;
+    info.Environment.Remove("CODEX_THREAD_ID");
+    using var process = Process.Start(info)!;
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    var errors = process.StandardError.ReadToEndAsync();
+    int id = 0;
+    try
+    {
+        await Request("initialize", new { protocolVersion = "2025-11-25" });
+        await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+        await verify(Invoke);
+        process.StandardInput.Close();
+        await process.WaitForExitAsync(timeout.Token);
+        Check(process.ExitCode == 0 && (await errors).Length == 0, $"Panel exited with errors: {await errors}");
+    }
+    finally
+    {
+        if (!process.HasExited)
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+        }
+    }
+
+    async Task<JsonNode> Request(string method, object parameters, bool verifyResponsiveness = false)
+    {
+        int requestId = ++id;
+        var request = new { jsonrpc = "2.0", id = requestId, method, @params = parameters };
+        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+        await process.StandardInput.FlushAsync(timeout.Token);
+        if (verifyResponsiveness)
+        {
+            // The daemon holds the first upgrade until the panel answers a later MCP request.
+            try
+            {
+                await upgradeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Request("ping", new { }).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally { finishUpgrade.TrySetResult(); }
+        }
+        string line = await process.StandardOutput.ReadLineAsync(timeout.Token) ?? throw new Exception(await errors);
+        var reply = JsonNode.Parse(line)!;
+        Check((int?)reply["id"] == requestId && reply["result"] != null, $"Unexpected MCP response: {line}");
+        return reply["result"]!;
+    }
+
+    async Task<JsonNode> Invoke(object arguments, string status, bool? auto, bool write, Update update)
+    {
+        string before = File.ReadAllText(config);
+        int expectedWrites = writes + (write ? 1 : 0);
+        int expectedUpgrades = upgrades + (update == Update.Send ? 1 : 0);
+        string name = update == Update.None ? "handoff_hook" : "handoff_update";
+        var result = await Request("tools/call", new { name, arguments }, verifyResponsiveness: status == "current");
+        Check(File.ReadAllText(config) == before, "The panel must not edit config.toml directly.");
+        var data = result["structuredContent"]!;
+        string? actual = (bool?)result["isError"] == true ? "error" : (string?)data["status"];
+        Check(status == actual && (auto == null || (bool?)data["auto_enabled"] == auto)
+            && writes == expectedWrites && upgrades == expectedUpgrades,
+            $"Expected {status} ({expectedWrites} writes, {expectedUpgrades} upgrades) for {arguments}, got {result} ({writes}, {upgrades}).");
+        if (actual is "review" or "trusted" or "approved")
+            Check((string?)data["version"] == version && !string.IsNullOrWhiteSpace((string?)data["message"]), $"Missing details: {data}");
+        if (actual != "review")
+            Check(data["review_id"] == null, $"Unexpected approval token: {data}");
+        return data;
+    }
+}
+
+object Respond(string method, JsonNode? parameters)
+{
+    switch (method)
+    {
+        case "initialize": return new { codexHome = serverHome };
+        case "hooks/list":
+            if (changeAfterLists > 0 && --changeAfterLists == 0) hook["currentHash"] = declaration + "/" + Hash('f');
+            string cwd = (string)parameters!["cwds"]![0]!;
+            Check(cwd == installed, $"Unexpected hook scope: {cwd}");
+            return new { data = new[] { new { cwd, hooks = new[] { hook }, warnings = Array.Empty<string>(), errors = Array.Empty<string>() } } };
+        case "config/batchWrite":
+            writes++;
+            var edit = parameters!["edits"]!.AsArray().Single()!;
+            Check((string?)edit["keyPath"] == $"hooks.state.\"{key}\".trusted_hash" && (string?)edit["mergeStrategy"] == "upsert"
+                && (string?)edit["value"] == (string?)hook["currentHash"] && (bool?)parameters["reloadUserConfig"] == true
+                && (string?)parameters["filePath"] == config, $"Unexpected trust write: {parameters}");
+            if (confirm && writeStatus == "ok") hook["trustStatus"] = "trusted";
+            return new { status = writeStatus };
+        case "marketplace/upgrade":
+            upgrades++;
+            Check((string?)parameters!["marketplaceName"] == market, $"Unexpected marketplace: {parameters}");
+            if (partialUpgrade)
+                return new { selectedMarketplaces = new[] { market }, upgradedRoots = new[] { checkout },
+                    errors = new[] { new { marketplaceName = market, message = "Cache refresh failed" } } };
+            return new { selectedMarketplaces = new[] { market }, upgradedRoots = Array.Empty<string>(), errors = Array.Empty<string>() };
+        default: throw new Exception($"Unexpected app-server method {method}");
+    }
+}
+
+async Task Serve(Socket listener, CancellationToken token)
+{
+    while (!token.IsCancellationRequested)
+    {
+        using var client = await listener.AcceptAsync(token);
+        using var stream = new NetworkStream(client);
+        using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+        string? nonce = null;
+        while (await reader.ReadLineAsync(token) is { Length: > 0 } line)
+            if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase)) nonce = line.Split(':')[1].Trim();
+        Check(nonce != null, "Missing WebSocket handshake.");
+        string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            + $"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"), token);
+        using var socket = WebSocket.CreateFromStream(stream, true, null, Timeout.InfiniteTimeSpan);
+        var buffer = new byte[16384];
+        bool initialized = false;
+        try
+        {
+            while (socket.State == WebSocketState.Open)
+            {
+                var frame = await socket.ReceiveAsync(buffer.AsMemory(), token);
+                if (frame.MessageType == WebSocketMessageType.Close) break;
+                Check(frame.EndOfMessage && frame.MessageType == WebSocketMessageType.Text, "Expected a single app-server text frame.");
+                var request = JsonNode.Parse(buffer.AsSpan(0, frame.Count))!;
+                string method = (string)request["method"]!;
+                if (method == "initialized") { initialized = true; continue; }
+                Check(method == "initialize" || initialized, "Missing app-server initialization.");
+                var reply = new { id = request["id"], result = Respond(method, request["params"]) };
+                if (method == "marketplace/upgrade" && upgradeStarted.TrySetResult())
+                    await finishUpgrade.Task.WaitAsync(token);
+                await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(reply), WebSocketMessageType.Text, true, token);
+            }
+        }
+        catch (WebSocketException error) when (error.WebSocketErrorCode == WebSocketError.ConnectionClosedPrematurely) { }
+    }
+}
+
+static string PluginDirectory([CallerFilePath] string path = "") => Path.GetDirectoryName(Path.GetDirectoryName(path))!;
+static object Approve(JsonNode review) => new { action = "approve", review_id = review["review_id"]!.GetValue<string>() };
+static JsonNode ReadJson(string path) => JsonNode.Parse(File.ReadAllText(path))!;
+static string Hash(char digit) => "sha256:" + new string(digit, 64);
+static string Target(string root, string file)
+{
+    string path = Path.GetFullPath(file, root);
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    return path;
+}
+static void Check(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+enum Update { None, Reject, Send }
+delegate Task<JsonNode> Call(object arguments, string status, bool? auto = null, bool write = false, Update update = Update.None);

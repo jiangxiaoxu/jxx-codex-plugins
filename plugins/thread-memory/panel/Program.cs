@@ -20,6 +20,16 @@ internal static class Program
     private static readonly Tool[] Tools =
     [
         new("handoff_manager", "Thread Memory", "Browse current notes by main thread.", new(), []),
+        new("handoff_hook", "Manage Thread Memory usage reports",
+            "Check the current usage hook, approve the reviewed version, or change verified update preferences.",
+            new()
+            {
+                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("check", "approve", "set_auto") },
+                ["enabled"] = new JsonObject { ["type"] = "boolean" },
+                ["review_id"] = new JsonObject { ["type"] = "string" },
+            }, ["action"]),
+        new("handoff_update", "Update the JXX plugin marketplace",
+            "Refresh the configured jxx-codex-plugins marketplace and its installed plugins.", new(), []),
         new("handoff_list", "List main threads with notes",
             "List main threads with their own notes or saved subagent notes.", Paging(new()
             {
@@ -70,6 +80,41 @@ internal static class Program
         using var input = new BufferedStream(Console.OpenStandardInput());
         using var output = Console.OpenStandardOutput();
         var line = new ArrayBufferWriter<byte>();
+        var outputLock = new Lock();
+        Task operations = Task.CompletedTask;
+
+        void Write(JsonObject reply)
+        {
+            lock (outputLock)
+            {
+                using var writer = new Utf8JsonWriter(output);
+                reply.WriteTo(writer);
+                writer.Flush();
+                output.WriteByte((byte)'\n');
+                output.Flush();
+            }
+        }
+
+        // Preserve the order of approval and update actions, but don't make a note
+        // read or a ping wait for a marketplace download. RPC replies carry their IDs.
+        void QueueOperation(JsonObject reply, JsonElement args)
+        {
+            var request = args.Clone();
+            operations = operations.ContinueWith(prior =>
+            {
+                prior.GetAwaiter().GetResult();
+                try
+                {
+                    reply["result"] = CallTool(home, request);
+                }
+                catch (InvalidOperationException)
+                {
+                    RpcError(reply, -32602, "Invalid parameter text.");
+                }
+                Write(reply);
+            }, TaskScheduler.Default);
+        }
+
         try
         {
             int value;
@@ -78,14 +123,9 @@ internal static class Program
                 value = input.ReadByte();
                 if (value is -1 or '\n')
                 {
-                    if ((value == '\n' || line.WrittenCount != 0) && Respond(home, line.WrittenMemory) is { } reply)
-                    {
-                        using var writer = new Utf8JsonWriter(output);
-                        reply.WriteTo(writer);
-                        writer.Flush();
-                        output.WriteByte((byte)'\n');
-                        output.Flush();
-                    }
+                    if ((value == '\n' || line.WrittenCount != 0) &&
+                        Respond(home, line.WrittenMemory, QueueOperation) is { } reply)
+                        Write(reply);
                     line.Clear();
                 }
                 else
@@ -94,6 +134,7 @@ internal static class Program
                     line.Advance(1);
                 }
             } while (value != -1);
+            operations.GetAwaiter().GetResult();
             return 0;
         }
         catch (IOException)
@@ -102,7 +143,7 @@ internal static class Program
         }
     }
 
-    private static JsonObject? Respond(string home, ReadOnlyMemory<byte> raw)
+    private static JsonObject? Respond(string home, ReadOnlyMemory<byte> raw, Action<JsonObject, JsonElement> queueOperation)
     {
         var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = null };
         JsonDocument document;
@@ -136,6 +177,11 @@ internal static class Program
                 var args = request.TryGetProperty("params", out var supplied) ? supplied : EmptyObject;
                 if (args.ValueKind != JsonValueKind.Object)
                     return RpcError(reply, -32602, "Expected a parameter object.");
+                if (method == "tools/call" && String(args, "name") is "handoff_hook" or "handoff_update")
+                {
+                    queueOperation(reply, args);
+                    return null;
+                }
 
                 var result = method switch
                 {
@@ -213,7 +259,7 @@ internal static class Program
         {
             var ui = new JsonObject { ["visibility"] = new JsonArray("app") };
             var meta = new JsonObject { ["ui"] = ui };
-            var destructive = tool.Name == "handoff_cleanup";
+            var destructive = tool.Name is "handoff_cleanup" or "handoff_hook" or "handoff_update";
             var descriptor = new JsonObject
             {
                 ["name"] = tool.Name,
@@ -229,7 +275,7 @@ internal static class Program
                 ["annotations"] = new JsonObject
                 {
                     ["readOnlyHint"] = !destructive, ["destructiveHint"] = destructive,
-                    ["idempotentHint"] = destructive, ["openWorldHint"] = false,
+                    ["idempotentHint"] = tool.Name == "handoff_cleanup", ["openWorldHint"] = tool.Name == "handoff_update",
                 },
                 ["_meta"] = meta,
             };
@@ -281,6 +327,8 @@ internal static class Program
                 "handoff_topics" => PanelNotes.ListTopics(home, args),
                 "handoff_read" => PanelThreads.Read(home, args),
                 "handoff_cleanup" => PanelCleanup.Run(home, args),
+                "handoff_hook" => PanelHooks.Run(home, PluginDirectory, args),
+                "handoff_update" => PanelUpdates.Run(home, PluginDirectory),
                 _ => new JsonObject(),
             };
             return new JsonObject { ["content"] = new JsonArray(), ["structuredContent"] = result };

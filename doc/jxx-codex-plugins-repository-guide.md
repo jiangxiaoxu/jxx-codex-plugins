@@ -23,6 +23,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |
 | Thread Memory context usage reports | `plugins/thread-memory/hooks/hooks.json`, `cli/UsageHook.cs`, `cli/HistoryTokens.cs`, and `tests/verify-hook.cs`. |
+| Thread Memory hook approval and marketplace updates | `plugins/thread-memory/panel/PanelHooks.cs`, `PanelUpdates.cs`, `LocalAppServer.cs`, `MarketplaceRelease.cs`, and `tests/verify-panel-hook.cs`. |
 | Thread Memory panel and cleanup | `plugins/thread-memory/panel/`, its bundled resources in `panel/assets/`, and `.mcp.json`. |
 | Rollout inspection, search, recovery, and attachment export | `plugins/thread-memory/cli/`, the Thread Memory skill and references, and plugin tests. |
 | Thread Memory thumbnail decoding and encoding | `plugins/thread-memory/imaging/`, the CLI's `ThumbnailNative.cs`, and `tests/verify-media.cs`. |
@@ -75,6 +76,7 @@ dotnet run --file plugins/thread-memory/tests/verify-hook.cs
 dotnet run --file plugins/thread-memory/tests/verify-media.cs
 dotnet run --file plugins/thread-memory/tests/verify-memory.cs
 dotnet run --file plugins/thread-memory/tests/verify-panel.cs
+dotnet run --file plugins/thread-memory/tests/verify-panel-hook.cs
 dotnet run --file plugins/thread-memory/tests/verify-panel-ui.cs
 python <skill-creator>/scripts/quick_validate.py plugins/thread-memory/skills/thread-memory
 python <plugin-creator>/scripts/validate_plugin.py plugins/thread-memory

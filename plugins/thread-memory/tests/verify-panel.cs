@@ -88,7 +88,7 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         "The first MCP resource read must serve the packaged version in the heading even without a runtime manifest.");
 
     var tools = (await mcp.Request("tools/list")).GetProperty("tools").EnumerateArray().ToArray();
-    string[] expected = ["handoff_children", "handoff_cleanup", "handoff_list", "handoff_manager", "handoff_read", "handoff_topics"];
+    string[] expected = ["handoff_children", "handoff_cleanup", "handoff_hook", "handoff_list", "handoff_manager", "handoff_read", "handoff_topics", "handoff_update"];
     Check(tools.Select(tool => tool.GetProperty("name").GetString()).Order().SequenceEqual(expected),
         "The panel advertises unexpected tools.");
     foreach (var tool in tools)
@@ -98,6 +98,9 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         && Annotations("handoff_read").GetProperty("readOnlyHint").GetBoolean()
         && Annotations("handoff_cleanup").GetProperty("destructiveHint").GetBoolean(),
         "Note browsing and deleted-thread cleanup must advertise their effects.");
+    Check(!Annotations("handoff_hook").GetProperty("readOnlyHint").GetBoolean()
+        && Annotations("handoff_update").GetProperty("openWorldHint").GetBoolean(),
+        "The panel must disclose approval changes and marketplace access.");
     var topicsSchema = tools.Single(tool => tool.GetProperty("name").GetString() == "handoff_topics").GetProperty("inputSchema");
     Check(topicsSchema.GetProperty("properties").GetProperty("from_fork").GetProperty("format").GetString() == "uuid"
         && topicsSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()).SequenceEqual(["thread_id"]),

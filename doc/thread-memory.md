@@ -124,6 +124,16 @@ Cleanup physically deletes the confirmed threads' main and topic notes, saved re
 
 Closing **Manage data** dismisses a pending cleanup preview. The preview and confirmed deletion show progress after 25 seconds and continue waiting for their MCP results. A confirmed deletion can continue after the panel closes the confirmation. The result reports candidates that still exist and sources protected by surviving references. If the deletion result is unknown, the panel refreshes the directory so you can recheck the stored data before retrying.
 
+### Hook approval and updates
+
+The panel checks the [usage reporting hook](#automatic-usage-reports) when it opens. Select **Hook** to inspect its status, approve the displayed version in one click, or check again. The first approval is manual. The panel leaves disabled and managed hooks alone. If the package or hook changes during review, check the new version before approving it.
+
+**Automatically approve verified updates** is off by default. Turn it on once to check immediately and on subsequent panel opens. It applies only to the previously approved Thread Memory `PostToolUse` declaration. The panel checks the configured Git URL, Codex's marketplace installation record and local checkout revision, the catalog entry and version, and the installed files against the local copy from `https://github.com/jiangxiaoxu/jxx-codex-plugins.git`. This checks local consistency. It does not verify a publisher signature. A mismatch leaves automatic approval pending. The preference lives in `$CODEX_HOME/state/plugins/thread-memory/auto-approve-usage-hook`. Turning it off stops future automatic approvals and keeps existing approvals.
+
+**Update** immediately requests a refresh of the configured `jxx-codex-plugins` Git marketplace. Codex can refresh every configured plugin from that marketplace, including plugins whose versions did not change. The version beside the panel title identifies the running panel. Reopen the panel after a new version installs. If the refresh interrupts the connection, reopen the panel to check its version and hook status.
+
+The app-only tools `handoff_hook` and `handoff_update` use the running local Codex app server at `$CODEX_HOME/app-server-control/app-server-control.sock`. Approval uses `hooks/list`, an edit scoped to this hook through `config/batchWrite` with reload requested, and a fresh status check. Updates use `marketplace/upgrade` with an explicit marketplace name. The panel never starts its own daemon. If this connection is unavailable, use Codex **Settings > Hooks** or **Plugins**. Local note browsing works independently.
+
 ## Progressive reads
 
 Read note Markdown and `transcript --format markdown` directly. For chat JSON, use the [PowerShell and jq examples](../plugins/thread-memory/skills/thread-memory/references/history.md#chat-and-rollout-records) to select matching messages and check whether the text is complete. Both `transcript` and `search` put excerpts in `.items[].text`. A record returned by `read` can have several text fields in `.items[].fields[].text`.
@@ -310,7 +320,7 @@ The first valid observation for each `thread_id` and `window_id` pair is silent.
 
 The internal command `Thread-Memory.exe hook post-tool-use` reads JSON from stdin and uses the same estimate as `context`. It checks the rollout at `transcript_path` against `session_id` and any supplied `agent_id`, and matches `turn_id` to the latest usage record. Invalid input, missing usage or capacity, and calls below either threshold all produce empty stdout and exit code `0`.
 
-If reports stop after a plugin update, check the hook's approval status. On clients that verify the plugin's contents, even a version change in the manifest can require fresh approval.
+If reports stop after a plugin update, [check the hook's approval status](#hook-approval-and-updates). On clients that verify the plugin's contents, even a version change in the manifest can require fresh approval.
 
 ### Cumulative usage
 
@@ -491,9 +501,10 @@ dotnet run --file plugins/thread-memory/tests/verify-hook.cs
 dotnet run --file plugins/thread-memory/tests/verify-media.cs
 dotnet run --file plugins/thread-memory/tests/verify-memory.cs
 dotnet run --file plugins/thread-memory/tests/verify-panel.cs
+dotnet run --file plugins/thread-memory/tests/verify-panel-hook.cs
 dotnet run --file plugins/thread-memory/tests/verify-panel-ui.cs
 python <skill-creator>/scripts/quick_validate.py plugins/thread-memory/skills/thread-memory
 python <plugin-creator>/scripts/validate_plugin.py plugins/thread-memory
 ```
 
-The hook check verifies the registration and exercises the packaged command through stdin and stdout. The panel UI check uses an installed Chrome or Edge with a temporary browser profile and a simulated Codex host.
+The hook check verifies the registration and exercises the packaged command through stdin and stdout. The panel hook check uses an isolated marketplace and simulated app server, including a delayed update while the panel answers other requests. The panel UI check uses an installed Chrome or Edge with a temporary browser profile and a simulated Codex host.
