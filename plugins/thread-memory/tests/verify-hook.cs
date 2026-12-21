@@ -40,8 +40,8 @@ try
     Usage(path, 3, 80_000, 90_000);
     await Silent(request, "the first observation");
     Usage(path, 4, 99_000, 100_000);
-    Age(session, window, 80_000, seconds: 150);
-    await Silent(request, "20,000 tokens before three minutes");
+    Age(session, window, 80_000, seconds: 55);
+    await Silent(request, "20,000 tokens before one minute");
     Age(session, window, 80_000);
     await VerifyInvalidInputs(path);
 
@@ -166,7 +166,7 @@ SqliteConnection OpenUsage()
 }
 
 // Move the stored clock back without changing the token baseline or sleeping.
-void Age(string thread, string windowId, int expectedTokens, int seconds = 180)
+void Age(string thread, string windowId, int expectedTokens, int seconds = 60)
 {
     using var database = OpenUsage();
     using var command = database.CreateCommand();
