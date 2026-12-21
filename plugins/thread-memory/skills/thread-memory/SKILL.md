@@ -9,7 +9,11 @@ In each fresh PowerShell 7 shell, set `$cli = Join-Path '<directory containing t
 
 Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` for another thread.
 
-For inherited notes, use `memory topics` to select relevant topics and read `main` for broader context as needed. Keep your checkpoint focused on your assignment.
+## Share background with a subagent
+
+Subagents start with their own empty notes. When dispatching work, you can point the agent to a specific note, for example, “For the packaging constraints, use `$thread-memory` and run `& $cli memory read --parent --note release`.” Include the task and current constraints in the assignment.
+
+As a subagent, use `memory topics --parent` to find a topic or `memory read --parent --note main` for broader background. These commands read your direct spawn parent's latest saved notes without copying them. If a different thread dispatches the work, use its supplied `--thread UUID` instead of `--parent`. Omit both selectors to maintain your own checkpoint.
 
 ## Resume after a context reset
 

@@ -12,7 +12,15 @@ $PSNativeCommandUseErrorActionPreference = $true
 $ErrorActionPreference = 'Stop'
 ```
 
-In a subagent, omit `--thread` to work on your own notes. To check a later update in the root thread, use `& $cli memory read --thread $env:CODEX_SESSION_ID --note ID`. For a nested subagent's immediate parent, use that parent's thread UUID.
+In a subagent, `--parent` selects the thread that spawned you, including when that thread is itself a subagent. Each call reads the latest saved data. Use this selector only for `topics` and `read`. Leave it out of `$target` when working on your own notes.
+
+```powershell
+& $cli memory topics --parent
+& $cli memory read --parent --note main
+& $cli memory read --parent --note '<topic-id>'
+```
+
+To read a specific thread, replace `--parent` with `--thread UUID`. In a nested subagent, `$env:CODEX_SESSION_ID` identifies the root, which can differ from the direct parent.
 
 ## Maintain topic notes
 
@@ -64,7 +72,7 @@ For a merge, read both notes in full and keep an existing ID whose description f
 
 For a standalone archive, read the obsolete or superseded topic in full, confirm no open work or unique reusable details remain, and address known references.
 
-For any authorized archive, run `& $cli memory delete $sourceId @target`, where `$sourceId` is the topic to archive. Archiving removes it from the directory and current reads. Reusing the ID creates a new topic. A fork or subagent created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
+For any authorized archive, run `& $cli memory delete $sourceId @target`, where `$sourceId` is the topic to archive. Archiving removes it from the directory and current reads. Reusing the ID creates a new topic. An ordinary fork created before the archive can still inherit the saved revision until the source thread's data is cleared. There is no restore command.
 
 ### Inspect a topic body
 

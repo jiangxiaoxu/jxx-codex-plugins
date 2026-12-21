@@ -89,31 +89,22 @@ internal static class ThreadMemory
             }
         }
 
-        string? original = SessionFiles.FindRollout(home, threadId);
-        string? path = original ?? SessionFiles.FindRollout(home, threadId, current: true,
-            readHeader: readHeader is null ? null : ReadIndexHeader);
-        if (path is null)
+        var header = FindVerifiedHeader(home, threadId, readHeader, out bool original);
+        if (header.ValueKind == JsonValueKind.Undefined)
         {
             // A root that first wrote after the cutoff can have this completed timeline.
             // Its stored history remains usable when the original rollout no longer exists.
             return initialized ? null : throw new FileNotFoundException($"No local rollout found for {threadId}.");
         }
-        var header = (readHeader ?? SessionFiles.ReadHeader)(path);
-        if (header.ValueKind == JsonValueKind.Undefined)
-            throw new InvalidNoteRollout(path);
-        if (SessionFiles.String(header, "id") != threadId)
-            throw new ArgumentException($"Rollout header does not identify thread {threadId}.");
 
-        // Spawn lineage is independent of whether the child forked any conversation.
-        bool subagent = IsSubagent(header);
         var parent = SessionFiles.Property(header, "forked_from_id");
-        string? parentIdText = subagent ? SessionFiles.SpawnParent(header) : SessionFiles.String(header, "forked_from_id");
         var historyBase = SessionFiles.Property(header, "history_base");
         bool attached = SessionFiles.Property(header, "attached_thread").ValueKind == JsonValueKind.True;
         bool ownHistory = historyBase.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
             || SessionFiles.String(historyBase, "thread_id") == threadId;
         bool root = (parent.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) && !attached && ownHistory;
-        if (subagent ? string.IsNullOrEmpty(parentIdText) : root)
+        // A spawned agent may share conversation history without sharing notes.
+        if (root || IsSubagent(header))
         {
             if (initialized)
                 return null;
@@ -131,9 +122,9 @@ internal static class ThreadMemory
         bool copyTopics = !attached && !initialized;
         try
         {
-            if (original is null)
+            if (!original)
                 throw new InvalidDataException($"Original rollout required for fork creation time of {threadId}.");
-            if (!Guid.TryParse(parentIdText, out Guid parentId))
+            if (parent.ValueKind != JsonValueKind.String || !Guid.TryParse(parent.GetString(), out Guid parentId))
                 throw new InvalidDataException($"Invalid fork parent for {threadId}.");
             forkUs = TimestampUs(SessionFiles.String(header, "timestamp"));
             parentThreadId = parentId.ToString("D");
@@ -153,6 +144,31 @@ internal static class ThreadMemory
             throw new InheritanceUnavailable(error);
         }
         return InitializeRevisions(store, threadId, parentThreadId, forkUs, copyTopics, snapshotCutoff.HasValue);
+    }
+
+    internal static JsonElement ReadVerifiedHeader(string home, string threadId, Func<string, JsonElement> readHeader)
+    {
+        var header = FindVerifiedHeader(home, threadId, readHeader, out _);
+        return header.ValueKind == JsonValueKind.Undefined
+            ? throw new FileNotFoundException($"No local rollout found for {threadId}.")
+            : header;
+    }
+
+    private static JsonElement FindVerifiedHeader(string home, string threadId,
+        Func<string, JsonElement>? readHeader, out bool original)
+    {
+        string? path = SessionFiles.FindRollout(home, threadId);
+        original = path is not null;
+        path ??= SessionFiles.FindRollout(home, threadId, current: true,
+            readHeader: readHeader is null ? null : ReadIndexHeader);
+        if (path is null)
+            return default;
+        var header = (readHeader ?? SessionFiles.ReadHeader)(path);
+        if (header.ValueKind == JsonValueKind.Undefined)
+            throw new InvalidNoteRollout(path);
+        if (SessionFiles.String(header, "id") != threadId)
+            throw new ArgumentException($"Rollout header does not identify thread {threadId}.");
+        return header;
 
         JsonElement ReadIndexHeader(string filename)
         {

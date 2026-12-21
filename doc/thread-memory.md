@@ -1,6 +1,6 @@
 # Thread Memory
 
-Use `$thread-memory` to maintain a checkpoint across context resets in main threads and subagents. A checkpoint covers the main note and relevant topic notes. Forks and subagents initialize independent snapshots on first note access using the immediate parent's available notes as of creation. The Native AOT CLI also locates recorded context windows, searches local rollout history, and retrieves selected tool details and attachments by ID. It opens Codex state and rollout files read-only. Thread notes live in plugin SQLite storage.
+Use `$thread-memory` to maintain a checkpoint across context resets in main threads and subagents. A checkpoint covers the main note and relevant topic notes. Ordinary forks snapshot notes at creation. Subagents start with empty notes and can read their parent's current notes on demand. The Native AOT CLI also locates recorded context windows, searches local rollout history, and retrieves selected tool details and attachments by ID. It opens Codex state and rollout files read-only. Thread notes live in plugin SQLite storage.
 
 ## CLI quick start
 
@@ -52,15 +52,27 @@ On success, `memory topics` returns the directory on stdout and exits `0`. Its s
 
 `memory write` rejects blank input. For topics, the 32 KiB limit counts every UTF-8 Markdown byte, including the header and trailing line endings. For `main`, trailing CR and LF are removed before counting and saving. Use the [PowerShell UTF-8 byte examples](../plugins/thread-memory/skills/thread-memory/references/notes.md#maintain-topic-notes) to send the complete Markdown. Oversized writes fail with `note_too_large`, exit `1`, and keep the previous saved note. The failure reports the submitted size and the limit on stderr and leaves stdout empty. See the Skill's [note compression workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#condense-growing-notes).
 
-`memory delete ID` archives the topic and immediately removes it from the selected thread's directory and current reads. Its saved revisions remain in SQLite for snapshots in forks and subagents until deleted-thread cleanup clears the source data. There is no restore action. Writing to the same ID creates a new topic.
+`memory delete ID` archives the topic and immediately removes it from the selected thread's directory and current reads. Its saved revisions remain in SQLite for snapshots in ordinary forks until deleted-thread cleanup clears the source data. There is no restore action. Writing to the same ID creates a new topic.
 
 For a body-only preview or edit, see [working with a topic body and preserving its header](../plugins/thread-memory/skills/thread-memory/references/notes.md#inspect-a-topic-body). When you need only part of a long note, [list its headings and read the relevant section](../plugins/thread-memory/skills/thread-memory/references/notes.md#read-part-of-a-thread-note).
 
+### Subagent access
+
+Subagents have independent notes for both `fork_turns="none"` and `fork_turns="all"`. No parent notes are copied on first access. An upgrade keeps any notes already saved in the subagent, including previous snapshots and local edits.
+
+When delegating work, include the relevant topic ID and the [parent read command](../plugins/thread-memory/skills/thread-memory/SKILL.md#share-background-with-a-subagent) in the assignment if more background would help. From the subagent shell, use these commands as needed.
+
+```powershell
+& $cli memory topics --parent
+& $cli memory read --parent --note main
+& $cli memory read --parent --note '<topic-id>'
+```
+
+`--parent` resolves the direct spawn parent of `CODEX_THREAD_ID` from its rollout header. Each call reads the latest saved data without importing notes into the subagent. Nested agents read their immediate parent even when it has no notes. A root or ordinary fork has no spawn parent. The selector is only valid for `memory topics` and `memory read` and cannot be combined with `--thread`. Use `--thread UUID` instead when the dispatcher is a different thread.
+
 ### Note snapshots
 
-An ordinary main-thread fork uses its fork parent. A subagent uses its direct spawn parent (`parent_thread_id`), which can itself be a subagent. Both `fork_turns="none"` and `fork_turns="all"` inherit notes. The chat history setting is independent of note inheritance.
-
-On first note access, the child uses the creation timestamp in its verified original rollout header to select the last saved change for each parent note at that cutoff. Later writes and archives affect only the selected thread. Already initialized notes keep their saved state across upgrades. Subagents can consult their own snapshot as needed for background and should use the latest assignment and Board decisions to determine their current work.
+On first note access, an ordinary fork uses the creation timestamp in its verified original rollout header to select the last saved change for each fork parent note at that cutoff. Later writes and archives affect only the selected thread. Already initialized notes keep their saved state across upgrades.
 
 A child created before a topic was archived can inherit the old revision while the source history remains available. A child created after the archive and before the same ID is reused starts without the topic. For snapshots, an archive takes effect at the next millisecond, so a child with the same recorded millisecond can still inherit the revision visible at its recorded cutoff.
 

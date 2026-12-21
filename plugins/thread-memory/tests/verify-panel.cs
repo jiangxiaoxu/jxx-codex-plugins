@@ -900,10 +900,18 @@ static async Task VerifySubagentTopicOwners(string home, string panel, string cl
     await SaveNote(cli, home, root, "Later parent note");
     await SaveTopic(cli, home, root, shared, "Later root topic", "Later root body");
     var spawnedMain = await mcp.Tool("handoff_read", new { thread_id = spawned });
-    Check(spawnedMain.GetProperty("summary").GetString() == "Parent at spawn"
-        && (await ReadTopic(spawned, shared)).GetProperty("body").GetString() == "Root body"
-        && ThreadIds(await mcp.Tool("handoff_children", new { thread_id = root })).Contains(spawned),
-        "The first panel read must initialize a verified child's own notes from its parent at spawn time.");
+    Check(!spawnedMain.GetProperty("note_available").GetBoolean() && !spawnedMain.GetProperty("has_topics").GetBoolean()
+        && (await Topics(spawned)).GetArrayLength() == 0,
+        "Opening a new subagent in the panel must leave its main note and topic directory empty.");
+    await mcp.ExpectError("handoff_read", new { thread_id = spawned, note_id = shared }, "note_not_found");
+    Check(await RunCli(cli, home, spawned, null, "memory", "read", "--parent", "--note", "main") == "Later parent note"
+        && await RunCli(cli, home, spawned, null, "memory", "read", "--parent", "--note", shared)
+            == (await ReadTopic(root, shared)).GetProperty("markdown").GetString(),
+        "An explicit parent read must return the current notes displayed under the parent.");
+    Check((await mcp.Tool("handoff_read", new { thread_id = root })).GetProperty("last_read_at").ValueKind == JsonValueKind.Null
+        && (await ReadTopic(root, shared)).GetProperty("last_read_at").ValueKind == JsonValueKind.Null
+        && !ThreadIds(await mcp.Tool("handoff_children", new { thread_id = root })).Contains(spawned),
+        "Parent reads must leave self-read times unchanged and keep a subagent with no saved notes out of the directory.");
 
     Execute(database, "UPDATE backfill_state SET status = 'running' WHERE id = 1");
     Check((await mcp.Tool("handoff_read", new { thread_id = child })).GetProperty("note_available").ValueKind == JsonValueKind.Null,
