@@ -60,6 +60,8 @@ internal sealed class LocalAppServer : IDisposable
             do
             {
                 part = await client.ReceiveAsync(bytes.GetMemory(8192), timeout.Token);
+                if (part.MessageType == WebSocketMessageType.Close)
+                    throw new WebSocketException(WebSocketError.ConnectionClosedPrematurely);
                 if (part.MessageType != WebSocketMessageType.Text || bytes.WrittenCount + part.Count > 4 * 1024 * 1024)
                     throw new InvalidDataException("Unexpected Codex response.");
                 bytes.Advance(part.Count);
@@ -80,10 +82,13 @@ internal sealed class LocalAppServer : IDisposable
         await client.SendAsync(bytes.WrittenMemory, WebSocketMessageType.Text, true, timeout.Token);
     }
 
+    internal static bool IsConnectionFailure(Exception error) =>
+        error is WebSocketException or SocketException or HttpRequestException or OperationCanceledException;
+
     internal static bool IsUnavailable(Exception error) =>
         error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException
-            or InvalidOperationException or ArgumentException or WebSocketException or SocketException
-            or HttpRequestException or OperationCanceledException or NotSupportedException or Tomlyn.TomlException;
+            or InvalidOperationException or ArgumentException or NotSupportedException or Tomlyn.TomlException
+            || IsConnectionFailure(error);
 
     public void Dispose()
     {
