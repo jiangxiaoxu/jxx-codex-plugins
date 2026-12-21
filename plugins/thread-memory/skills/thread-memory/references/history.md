@@ -18,8 +18,23 @@ Use `transcript --last 6 --max-chars 240` for recent chat. It returns up to six 
 
 Pass a phrase to search the full message before paging. Matching is literal and case-sensitive by default. Add `-i` or `--ignore-case` with a phrase to ignore case. Excerpts show the first match. Use `--role user` for requests, `--role assistant` for replies, or omit the role for both.
 
+Read `transcript --format markdown` directly. For JSON, narrow the query first, then use `jq` to keep only the fields you need.
+
+| Command | Text | Check for omitted text |
+| --- | --- | --- |
+| `transcript` | `.items[].text` | Positive `omitted_chars`. The key is absent for a complete message. |
+| `search` | `.items[].text` | `text_truncated` on the matching field. |
+| `read --item-id` or `read --ref` | `.items[].fields[].text` | `text_truncated` on the record. |
+
 ```powershell
-& $cli transcript @source 'Native AOT' -i --role user --last 6
+$chat = & $cli transcript @source 'Native AOT' -i --role user --last 4 --max-chars 240
+$chat | jq -c '.items |= map({timestamp, path, line, text, omitted_chars: (.omitted_chars // 0), ref})'
+```
+
+To print just one complete message from that page, copy its `ref`. If the ref is missing from the page or the message is clipped, `jq -e` exits nonzero. [Reopen the ref](#read-more-of-one-record) for a longer excerpt.
+
+```powershell
+$chat | jq -er --arg ref '<selected-ref>' '.items[] | select(.ref == $ref and (.omitted_chars // 0) == 0) | .text'
 ```
 
 Use `search` for readable rollout fields, older messages kept only in events, and tool metadata. A single chat message can appear in multiple records.
@@ -30,7 +45,7 @@ For modern user messages, `--role user --type response_item` selects message rec
 
 ```powershell
 & $cli search @source 'phrase' --role user --type response_item --origin current --limit 5 |
-    jq -c '.items |= map({kind, item_type, item_id, event_type, origin, path, line, timestamp, turn_id, text, ref, text_truncated})'
+    jq -c '.items |= map({kind, item_type, item_id, path, line, field_index, text, ref, text_truncated})'
 ```
 
 Compare the record types, source paths and lines, and available turn or message metadata. Cite one source for a confirmed duplicate and keep distinct messages with identical excerpts.
@@ -54,13 +69,25 @@ The `jq` projection above keeps `next_cursor` and diagnostics. Check `missing_ba
 
 ### Read more of one record
 
-JSON `transcript`, `search`, and `read` (including `read --ref`) expose `item_id` when available. Pass the full, case-sensitive ID to `read --item-id ID`. Multiple records can share an ID. Add `--window` or `--turn` to narrow the scope. An empty `items` array means no match in that scope.
+Pass the full, case-sensitive `item_id` to `read --item-id ID`. If the ID is missing or `null`, use the record's `ref`. Multiple records can share an ID, so compare their locations or narrow the scope with `--window` or `--turn`.
 
 ```powershell
-& $cli read @source --item-id '<item_id>' --window current
+$query = @('--item-id', '<item_id>', '--limit', '4', '--max-chars', '160')
+$page = & $cli read @source @query
+$page | jq -c '.items |= map({path, line, turn_id, ref, text_truncated, fields})'
 ```
 
-To reopen a specific occurrence, field, or excerpt, pass its `ref` to `read --ref` with the same source. This also works for records without an ID. The text is in `.items[].fields[].text`. Use `path` and `line` to locate the source. The excerpt cap defaults to 1,000 characters with a ref and 400 for `search` or plain `read`. Raise `--max-chars` and, if needed, `--budget-chars` to read more.
+An empty `items` array means no match in the scanned scope. Check [coverage diagnostics](#scope-and-page-results). For more occurrences, set `$cursor = $page | jq -r '.next_cursor // empty'`. While it has a value, fetch `$page = $cursor | & $cli read @source @query --cursor -` and repeat the projection and cursor check.
+
+Use `read --ref` on the same source to reopen a specific occurrence, including one without an ID. To extract one complete text field, replace `0` with its displayed `field_index` (always `0` for a transcript ref). This example fails if the field is absent or only a slice is available.
+
+```powershell
+& $cli read @source --ref '<selected-ref>' |
+    jq -er --argjson index 0 '.items[].fields[] |
+        select(.field_index == $index and .text_offset == 0 and (.text | length) == .text_total_chars) | .text'
+```
+
+The excerpt cap defaults to 1,000 characters with a ref and 400 for `search` or plain `read`. Raise `--max-chars` and, if needed, `--budget-chars` to read more.
 
 For a search ref, `text_truncated` means the automatic excerpt omitted part of the matching field. Use `--chars START:END` for a zero-based slice with the end excluded. On an explicit or saved slice, `text_truncated` means the budget cut the requested range.
 
@@ -68,10 +95,10 @@ JSON `transcript` phrase results report `match_start`, `match_end`, and `text_of
 
 ```powershell
 $hit = & $cli transcript @source 'Native AOT' -i --last 1 |
-    jq -r '.items[0] | select(.) | .ref, "\([0, .match_start - 200] | max):\(.match_end + 200)"'
+    jq -r '.items[] | .ref, "\([0, .match_start - 200] | max):\(.match_end + 200)"'
 if ($hit) {
     $hit[0] | & $cli read @source --ref - --chars $hit[1] |
-        jq '.items[0] | {path, line, fields, text_truncated}'
+        jq '.items[] | {path, line, fields, text_truncated}'
 }
 ```
 

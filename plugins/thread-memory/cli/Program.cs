@@ -31,7 +31,7 @@ internal static partial class Program
             Console.CancelKeyPress += (_, signal) =>
             {
                 signal.Cancel = true;
-                Environment.Exit(Fail("interrupted", "Interrupted by user.", 130));
+                Environment.Exit(WriteError(plainMemory, "interrupted", "Interrupted by user.", 130));
             };
             SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
             if (options.Command == "memory")
@@ -45,54 +45,32 @@ internal static partial class Program
             options.ResolveStdin();
             return Query(options);
         }
-        catch (CliInputException error)
-        {
-            return Fail(error.Code, error.Message, error.Code == "invalid_arguments" ? 2 : 1);
-        }
-        catch (RolloutReadException error)
-        {
-            return Fail("invalid_rollout", error.Message, path: error.Path, line: error.Line,
-                hint: error.Message.StartsWith("invalid JSONL", StringComparison.Ordinal)
-                    ? "Retry with --salvage to skip damaged records." : null);
-        }
-        catch (ThreadMemory.InheritanceUnavailable error)
-        {
-            return Fail("invalid_input", error.Message);
-        }
-        catch (ThreadMemory.InvalidNoteRollout error)
-        {
-            return Fail("invalid_rollout", error.Message, path: error.Path, line: 1);
-        }
-        catch (TopicNotes.TopicException error)
-        {
-            return Fail(error.Code, error.Message);
-        }
-        catch (FileNotFoundException error)
-        {
-            return Fail("not_found", error.Message);
-        }
-        catch (UnauthorizedAccessException error)
-        {
-            return Fail("permission_denied", error.Message);
-        }
-        catch (InvalidDataException error)
-        {
-            return Fail("invalid_rollout", error.Message);
-        }
-        catch (IOException error)
-        {
-            return Fail("io_error", error.Message);
-        }
-        catch (Exception error) when (error is ArgumentException or OverflowException)
-        {
-            return Fail("invalid_input", error.Message);
-        }
         catch (Exception error)
         {
-            return Fail("runtime_error", $"{error.GetType().Name}: {error.Message}");
+            return ReportFailure(error, plainMemory);
         }
+    }
 
-        int Fail(string code, string message, int status = 1, string? path = null, long? line = null, string? hint = null) =>
+    private static int ReportFailure(Exception error, bool plainMemory, string? part = null)
+    {
+        string message = part is null ? error.Message : $"{part}: {error.Message}";
+        return error switch
+        {
+            CliInputException input => Fail(input.Code, input.Code == "invalid_arguments" ? 2 : 1),
+            RolloutReadException rollout => Fail("invalid_rollout", path: rollout.Path, line: rollout.Line,
+                hint: error.Message.StartsWith("invalid JSONL", StringComparison.Ordinal)
+                    ? "Retry with --salvage to skip damaged records." : null),
+            ThreadMemory.InvalidNoteRollout note => Fail("invalid_rollout", path: note.Path, line: 1),
+            TopicNotes.TopicException topic => Fail(topic.Code),
+            FileNotFoundException => Fail("not_found"),
+            UnauthorizedAccessException => Fail("permission_denied"),
+            InvalidDataException => Fail("invalid_rollout"),
+            IOException => Fail("io_error"),
+            ThreadMemory.InheritanceUnavailable or ArgumentException or OverflowException => Fail("invalid_input"),
+            _ => WriteError(plainMemory, "runtime_error", $"{error.GetType().Name}: {message}", 1),
+        };
+
+        int Fail(string code, int status = 1, string? path = null, long? line = null, string? hint = null) =>
             WriteError(plainMemory, code, message, status, path, line, hint);
     }
 
@@ -191,56 +169,13 @@ internal static partial class Program
         }
         var store = new HookStore(home);
         string action = options.Pattern!;
-        string? noteId = options.One("--note");
         switch (action)
         {
+            case "overview":
             case "topics":
-                var entries = TopicNotes.List(store, home, threadId, readHeader: ReadNoteHeader);
-                int directoryStatus = WriteStdout(output =>
-                {
-                    output.Write("## Topic notes\n"u8);
-                    if (entries.Count == 0)
-                    {
-                        output.Write("No topic notes.\n"u8);
-                        return;
-                    }
-                    output.WriteByte((byte)'\n');
-                    foreach (var entry in entries)
-                        output.Write(Utf8.GetBytes($"- `{entry.Id}` — {entry.Description}\n"));
-                });
-                if (directoryStatus == 0)
-                    WarnTopicDirectory(entries);
-                return directoryStatus;
-            case "read" when noteId is not null:
-                TopicNotes.TopicNote? topic = null;
-                string? savedMarkdown;
-                if (noteId == "main")
-                {
-                    savedMarkdown = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader)?.Summary;
-                }
-                else
-                {
-                    topic = TopicNotes.Read(store, home, threadId, noteId, readHeader: ReadNoteHeader)
-                        ?? throw MissingTopic(noteId, options.Has("--parent"));
-                    savedMarkdown = topic.Markdown;
-                }
-
-                byte[] markdownBytes = Utf8.GetBytes(savedMarkdown ?? "");
-                int status = WriteStdout(output => output.Write(markdownBytes));
-                if (status == 0)
-                    WarnNoteSize(noteId, markdownBytes.Length,
-                        separateFromMarkdown: markdownBytes.Length > 0 && markdownBytes[^1] != (byte)'\n');
-                if (status == 0 && savedMarkdown is { Length: > 0 } &&
-                    Guid.TryParse(Environment.GetEnvironmentVariable("CODEX_THREAD_ID"), out Guid caller) &&
-                    threadId == caller.ToString("D"))
-                {
-                    if (topic is null)
-                        MemoryReads.Record(store, threadId);
-                    else
-                        TopicReads.Record(store, threadId, topic);
-                }
-                return status;
-            case "write" when noteId is string writeId && writeId != "main":
+            case "read":
+                return WriteStdout(output => ReadMemory(output, options, store, home, threadId));
+            case "write" when options.One("--note") is string writeId && writeId != "main":
                 using (var topicInput = Console.OpenStandardInput())
                 {
                     string markdown = ReadNote(topicInput, writeId);
@@ -253,7 +188,7 @@ internal static partial class Program
                 if (!TopicNotes.Delete(store, home, threadId, topicId, readHeader: ReadNoteHeader))
                     throw MissingTopic(topicId);
                 return WriteStdout(output => output.Write(Utf8.GetBytes($"Deleted topic note: {topicId}.\n")));
-            case "write" when noteId == "main":
+            case "write" when options.One("--note") == "main":
                 break;
             default:
                 throw new InvalidOperationException($"Unrouted memory action: {action}.");
@@ -278,6 +213,84 @@ internal static partial class Program
         if (ThreadMemory.SaveForCli(store, threadId, summary, current?.Revision ?? 0) is null)
             throw new ArgumentException("thread note changed before saving. Read the thread note again.");
         return WriteNoteReceipt("main", "saved", summary, inheritance);
+    }
+
+    private static int ReadMemory(Stream output, CliOptions options, HookStore store, string home, string threadId)
+    {
+        bool overview = options.Pattern == "overview";
+        IReadOnlyList<string> notes = overview ? ["main"] : options.Many("--note");
+        bool self = Guid.TryParse(Environment.GetEnvironmentVariable("CODEX_THREAD_ID"), out Guid caller) &&
+            threadId == caller.ToString("D");
+        int status = 0;
+        bool wroteDirectory = false;
+        if (overview || options.Pattern == "topics")
+        {
+            IReadOnlyList<TopicNotes.Entry>? entries = null;
+            try
+            {
+                entries = TopicNotes.List(store, home, threadId, readHeader: ReadNoteHeader);
+            }
+            catch (Exception error) when (overview)
+            {
+                status = ReportFailure(error, true, "Topic directory");
+            }
+            if (entries is not null)
+            {
+                output.Write("## Topic notes\n"u8);
+                output.Write(entries.Count == 0 ? "No topic notes.\n"u8 : "\n"u8);
+                foreach (var entry in entries)
+                    output.Write(Utf8.GetBytes($"- `{entry.Id}` — {entry.Description}\n"));
+                output.Flush();
+                WarnTopicDirectory(entries);
+                wroteDirectory = true;
+            }
+        }
+
+        bool wroteNote = false;
+        foreach (string noteId in notes)
+        {
+            TopicNotes.TopicNote? topic = null;
+            string markdown;
+            try
+            {
+                if (noteId == "main")
+                    markdown = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader)?.Summary ?? "";
+                else
+                {
+                    topic = TopicNotes.Read(store, home, threadId, noteId, readHeader: ReadNoteHeader)
+                        ?? throw MissingTopic(noteId, options.Has("--parent"));
+                    markdown = topic.Markdown;
+                }
+            }
+            catch (Exception error) when (overview || notes.Count > 1)
+            {
+                status = ReportFailure(error, true, $"Note '{noteId}'");
+                continue;
+            }
+
+            if (notes.Count > 1)
+            {
+                if (wroteNote)
+                    output.Write("\n\n"u8);
+                output.Write(Utf8.GetBytes($"## Note `{noteId}`\n\n"));
+            }
+            else if (wroteDirectory && markdown.Length > 0)
+                output.WriteByte((byte)'\n');
+            byte[] bytes = Utf8.GetBytes(markdown);
+            output.Write(bytes);
+            // Deliver each result before recording its read, even if a later read fails.
+            output.Flush();
+            wroteNote = true;
+            WarnNoteSize(noteId, bytes.Length, separateFromMarkdown: !markdown.EndsWith('\n'));
+            if (self && bytes.Length > 0)
+            {
+                if (topic is null)
+                    MemoryReads.Record(store, threadId);
+                else
+                    TopicReads.Record(store, threadId, topic);
+            }
+        }
+        return status;
     }
 
     private static CliInputException MissingTopic(string id, bool parent = false) =>
@@ -419,15 +432,20 @@ internal static partial class Program
     private static int WriteDocument(JsonObject result) =>
         WriteStdout(output => WriteJson(output, writer => result.WriteTo(writer)));
 
-    private static int WriteStdout(Action<Stream> write)
+    private static int WriteStdout(Action<Stream> write) => WriteStdout(output =>
+    {
+        write(output);
+        return 0;
+    });
+
+    private static int WriteStdout(Func<Stream, int> write)
     {
         try
         {
             // Console's standard stream suppresses Windows broken-pipe errors.
             using var handle = new SafeFileHandle(GetStdHandle(StdOutputHandle), ownsHandle: false);
             using var output = new FileStream(handle, FileAccess.Write);
-            write(output);
-            return 0;
+            return write(output);
         }
         catch (IOException error) when ((error.HResult & 0xffff) is 109 or 232)
         {
@@ -438,8 +456,8 @@ internal static partial class Program
     [LibraryImport("kernel32.dll")]
     private static partial IntPtr GetStdHandle(int standardHandle);
 
-    private static int WriteError(bool plain, string code, string message, int status, string? path,
-        long? line, string? hint)
+    private static int WriteError(bool plain, string code, string message, int status, string? path = null,
+        long? line = null, string? hint = null)
     {
         message = MediaText.OmitDataUrls(message);
         message = message.Length <= 400 ? message : message[..400] + "…";

@@ -8,9 +8,10 @@ Start here in PowerShell 7 from the repository root. By default, commands use `C
 
 ```powershell
 $cli = (Resolve-Path 'plugins/thread-memory/bin/Thread-Memory.exe').Path
-& $cli memory topics                                      # List the thread's other notes (topic notes).
-& $cli memory read --note main                            # Read the main note.
-& $cli memory read --note '<topic-id>'                     # Read a topic by its ID from memory topics.
+& $cli memory overview                                    # Read the topic directory and main note together.
+& $cli memory topics                                      # List just the topic IDs and descriptions.
+& $cli memory read --note main                            # Read just the main note.
+& $cli memory read --note '<id-1>' --note '<id-2>'         # Read two topics by ID in one call.
 & $cli context                                            # Estimate usage and growth in the open window.
 & $cli transcript --last 6 --format markdown               # Read up to six recent chat messages.
 & $cli transcript --window previous --role user --last 6   # Read user requests from the last closed window.
@@ -23,15 +24,15 @@ $cli = (Resolve-Path 'plugins/thread-memory/bin/Thread-Memory.exe').Path
 
 `memory read --note ID` returns saved note Markdown. The top-level `read` command inspects rollout records. When opening a search result with `read --ref`, reuse the rollout source from the search.
 
-Use each option once. Where supported, repeat `--role`, `--type`, or `--previous` for multiple values. The media export commands also accept repeated `--id`. A short alias and its long form count as the same option.
+Use each option once. Where supported, repeat `--role`, `--type`, or `--previous` for multiple values. Repeat `--note` for `memory read` and `--id` for media exports. A short alias and its long form count as the same option.
 
 Run `& $cli --help` for quick examples, `& $cli memory --help` for all note actions, and `& $cli memory write --help` for note format and size limits. For rollout options, use the matching command's help, such as `& $cli read --help`. See the [notes reference](../plugins/thread-memory/skills/thread-memory/references/notes.md) for note operations and the [history reference](../plugins/thread-memory/skills/thread-memory/references/history.md) for lookup and export workflows.
 
 ## Thread notes and recovery
 
-Codex manages context-window transitions. Before a context reset, follow the Skill's [checkpoint workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#save-a-checkpoint-before-a-context-reset). After the reset, follow the [recovery workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#resume-after-a-context-reset) to read the topic directory and the main note together and select topic notes as work resumes. When returning to a subject without a reset, start with `memory topics` and read each relevant topic with `memory read --note ID`. Use `search` or `transcript` for earlier rollout evidence. See [context window history](../plugins/thread-memory/skills/thread-memory/references/history.md#context-window-history-and-token-usage) when you need to inspect a recorded window.
+Codex manages context-window transitions. Before a context reset, follow the Skill's [checkpoint workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#save-a-checkpoint-before-a-context-reset). After the reset, [resume](../plugins/thread-memory/skills/thread-memory/SKILL.md#resume-after-a-context-reset) with `& $cli memory overview`. When returning to a subject without a reset, use `memory topics` if you need the directory or read known IDs directly. Use `search` or `transcript` for earlier rollout evidence. See [context window history](../plugins/thread-memory/skills/thread-memory/references/history.md#context-window-history-and-token-usage) when you need to inspect a recorded window.
 
-The recovery example prints the topic directory, a blank line, and the saved main note.
+`memory overview` prints the topic directory, a blank line, and the saved main note. A successful overview shows only the directory if the main note has never been saved.
 
 ```markdown
 ## Topic notes
@@ -44,13 +45,27 @@ The recovery example prints the topic directory, a blank line, and the saved mai
 - Review release metadata before packaging.
 ```
 
-Thread notes persist across context resets and rollback. After a rollback, check saved decisions against the current conversation. Each write replaces one whole note. The main-note CLI checks the revision it loaded during that write. Separate reads and writes by multiple editors can overwrite intervening edits.
+Use the descriptions to select topics. For example, to review both notes in this directory, run the following command.
 
-Commands default to `CODEX_THREAD_ID`. Both `memory read` and `memory write` require `--note`. Use `--note main` for the main note, which takes ordinary Markdown. `memory topics` writes `## Topic notes`, then a blank line and one bullet per topic. When empty, it writes `No topic notes.` immediately below the heading. The directory ends with one newline. A write replaces the whole note with UTF-8 Markdown from stdin. See the Skill's [note maintenance rules](../plugins/thread-memory/skills/thread-memory/SKILL.md#maintain-notes) for when to update, create, merge, split, or archive a topic and the [notes reference](../plugins/thread-memory/skills/thread-memory/references/notes.md#maintain-topic-notes) for command examples.
+```powershell
+& $cli memory read --note note-lifecycle --note release-and-updates
+```
 
-On success, `memory topics` returns the directory on stdout and exits `0`. Its stderr `note_size` warnings list topics above 20 KiB by ID and size, largest first, with an urgent group above 26 KiB. Condense and save the listed topics when their maintenance is in scope, starting with the urgent ones. The command also flags descriptions over 120 Unicode characters. Use a short, single-line description that says when to open the topic. The 120-character threshold is advisory.
+With multiple `--note` options, `memory read` returns successful reads in argument order, including repeated IDs. Each section starts with a heading such as `` ## Note `note-lifecycle` ``, followed by a blank line and the stored Markdown. The CLI inserts two line feeds between sections. An unsaved `--note main` gets a heading and blank line too.
 
-`memory read` writes the stored UTF-8 Markdown to stdout without adding a line ending. Reading the main note of a known thread succeeds with empty stdout when it has yet to be saved. A missing topic returns `note_not_found`. A successful `memory write` returns a one-line stdout receipt with the note ID and stored size in KiB to two decimal places. A local main write can also report unavailable fork inheritance in its receipt. Successful reads and writes exit `0`. A note above 20 KiB triggers `note_size` on stderr. For notes you are maintaining, condense and save when warned. Finish that compaction before continuing the task if the warning is urgent (above 26 KiB). Topic writes also warn on stderr about descriptions over 120 Unicode characters and save them in full.
+If a directory or note read fails, `memory overview` and multi-note reads keep successful results on stdout, report errors on stderr, and exit `1`. An overview that can read only the main note returns that text alone. A missing topic reports `note_not_found` and later notes still load. Check stderr before interpreting a partial result.
+
+With one `--note ID`, `memory read` writes the stored UTF-8 Markdown to stdout without adding a heading or line ending. Use this form to capture a note for editing. Reading an unsaved main note alone with `--note main` succeeds with empty stdout.
+
+`memory topics` writes `## Topic notes`, then a blank line and one bullet per topic. When empty, it writes `No topic notes.` immediately below the heading. The directory ends with one newline.
+
+Both `memory topics` and `memory overview` send directory warnings to stderr. The `note_size` warnings list topics above 20 KiB by ID and size, largest first, with an urgent group above 26 KiB. Condense and save the listed topics when their maintenance is in scope, starting with the urgent ones. Both commands also flag descriptions over 120 Unicode characters. Use a short, single-line description that says when to open the topic. The 120-character threshold is advisory.
+
+### Maintaining notes
+
+Thread notes persist across context resets and rollback. After a rollback, check saved decisions against the current conversation. Each `memory write --note ID` replaces one whole note with UTF-8 Markdown from stdin. Use `--note main` for the main note, which takes ordinary Markdown. The main-note CLI checks the revision it loaded during that write. Separate reads and writes by multiple editors can overwrite intervening edits. See the Skill's [note maintenance rules](../plugins/thread-memory/skills/thread-memory/SKILL.md#maintain-notes) and the [notes reference](../plugins/thread-memory/skills/thread-memory/references/notes.md#maintain-topic-notes) for command examples.
+
+A successful `memory write` returns a one-line stdout receipt with the note ID and stored size in KiB to two decimal places. A local main write can also report unavailable fork inheritance in its receipt. Successful reads and writes exit `0`. A note above 20 KiB triggers `note_size` on stderr. For notes you are maintaining, condense and save when warned. Finish that compaction before continuing the task if the warning is urgent (above 26 KiB). Topic writes also warn on stderr about descriptions over 120 Unicode characters and save them in full.
 
 `memory write` rejects blank input. For topics, the 32 KiB limit counts every UTF-8 Markdown byte, including the header and trailing line endings. For `main`, trailing CR and LF are removed before counting and saving. Use the [PowerShell UTF-8 byte examples](../plugins/thread-memory/skills/thread-memory/references/notes.md#maintain-topic-notes) to send the complete Markdown. Oversized writes fail with `note_too_large`, exit `1`, and keep the previous saved note. The failure reports the submitted size and the limit on stderr and leaves stdout empty. See the Skill's [note compression workflow](../plugins/thread-memory/skills/thread-memory/SKILL.md#condense-growing-notes).
 
@@ -65,12 +80,11 @@ Subagents have independent notes for both `fork_turns="none"` and `fork_turns="a
 When delegating work, include the relevant topic ID and the [parent read command](../plugins/thread-memory/skills/thread-memory/SKILL.md#share-background-with-a-subagent) in the assignment if more background would help. From the subagent shell, use these commands as needed.
 
 ```powershell
-& $cli memory topics --parent
-& $cli memory read --parent --note main
-& $cli memory read --parent --note '<topic-id>'
+& $cli memory overview --parent
+& $cli memory read --parent --note '<id-1>' --note '<id-2>'
 ```
 
-`--parent` resolves the direct spawn parent of `CODEX_THREAD_ID` from its rollout header. Each call reads the latest saved data without importing notes into the subagent. Nested agents read their immediate parent even when it has no notes. A root or ordinary fork has no spawn parent. The selector is only valid for `memory topics` and `memory read` and cannot be combined with `--thread`. Use `--thread UUID` instead when the dispatcher is a different thread.
+`--parent` resolves the direct spawn parent of `CODEX_THREAD_ID` from its rollout header. Each call reads the latest saved data without importing notes into the subagent. Nested agents read their immediate parent even when it has no notes. A root or ordinary fork has no spawn parent. The selector is only valid for `memory overview`, `memory topics`, and `memory read` and cannot be combined with `--thread`. Use `--thread UUID` instead when the dispatcher is a different thread.
 
 ### Note snapshots
 
@@ -98,7 +112,7 @@ The local stdio server's `handoff_manager` tool opens `ui://thread-memory/notes`
 
 The panel follows the Codex Desktop theme, including live theme and accent changes. It uses the browser's color scheme when the host omits its theme. The packaged panel HTML includes the version beside the title on first load.
 
-A successful CLI `memory read --note ID` records the read time for the selected note if it returns saved text and its target matches `CODEX_THREAD_ID`. Each note has its own read time. Cross-thread reads, directory listings, note writes, and panel previews leave it unchanged. Read times survive context resets. Copied notes and topics recreated after an archive start with no read time. The panel shows a dash for unrecorded read times and inherited subagent snapshots.
+When the target matches `CODEX_THREAD_ID`, `memory read` records the read time for each note that returns saved text, even if another read fails. `memory overview` records only the main note's read time when it returns saved text. Cross-thread reads, directory listings, note writes, and panel previews leave read times unchanged. Read times survive context resets. Copied notes and topics recreated after an archive start with no read time. The panel shows a dash for unrecorded read times and inherited subagent snapshots.
 
 The panel loads the directory when it starts. Choose **Refresh** to reload the current view while keeping the selection, search, filters, sort order, and reading position. The panel keeps a selection that moves to another page and checks its archive status before applying the current filter. If a selected topic disappears, the reader opens that thread's main note. If a selected subagent has no saved notes left, the reader returns to **/root**. If the current page disappears, the directory goes to the last available page. When note storage is temporarily unavailable, the panel keeps the loaded directories, pages, and note and displays a retry message. An unavailable or rebuilding subagent index leaves previously loaded subagent rows visible. Use **Retry connection** or reopen the panel if the initial connection fails.
 
@@ -111,6 +125,8 @@ Cleanup physically deletes the confirmed threads' main and topic notes, saved re
 Closing **Manage data** dismisses a pending cleanup preview. The preview and confirmed deletion show progress after 25 seconds and continue waiting for their MCP results. A confirmed deletion can continue after the panel closes the confirmation. The result reports candidates that still exist and sources protected by surviving references. If the deletion result is unknown, the panel refreshes the directory so you can recheck the stored data before retrying.
 
 ## Progressive reads
+
+Read note Markdown and `transcript --format markdown` directly. For chat JSON, use the [PowerShell and jq examples](../plugins/thread-memory/skills/thread-memory/references/history.md#chat-and-rollout-records) to select matching messages and check whether the text is complete. Both `transcript` and `search` put excerpts in `.items[].text`. A record returned by `read` can have several text fields in `.items[].fields[].text`.
 
 `search --limit N` starts with up to N matches in rollout order. Use `--since TIME` for recent records, `--window current` for the open window, or `--turn ID` for a known turn. Apply the [PowerShell jq settings](#powershell-and-jq-pipelines) before piping.
 
@@ -167,7 +183,7 @@ Rollout query errors write one compact UTF-8 JSON line to stderr with an `error`
 | --- | --- |
 | `0` | Success, including an empty result. [Media exports](#attachment-lookup-and-export) can report rejected or failed IDs even with exit code `0`. |
 | `2` | `invalid_arguments`, such as a malformed option value. |
-| `1` | `invalid_input`, `invalid_rollout`, `not_found`, `permission_denied`, `output_exists`, `io_error`, `runtime_error`, or a rejected oversized note (`note_too_large`). |
+| `1` | `invalid_input`, `invalid_rollout`, `not_found`, `permission_denied`, `output_exists`, `io_error`, `runtime_error`, or a note error such as `note_not_found` or `note_too_large`. An overview or multi-note read can still return partial results. |
 | `130` | `interrupted` on Ctrl+C. |
 | `141` | The downstream pipe closed. This exit is quiet. |
 
@@ -317,7 +333,13 @@ When the rollout's contents are unfamiliar, use `inventory` to count records by 
     jq '.items |= map({kind, item_type, path, line, body_available, ref, input_id, output_id})'
 ```
 
-For a single uncompressed Codex rollout in the selected home's `sessions` or `archived_sessions` directory, a time- or window-scoped `search` can build a metadata cache in `$CODEX_HOME/state/plugins/thread-memory/rollout-index.sqlite3`. The rollout header must match the owner in the filename. The cache stores timestamps, physical offsets, recorded window boundaries, and the context needed to annotate each record. Scoped queries extend the cache with complete appended rows, select candidate offsets in SQLite, and seek into the original JSONL for text matching. A change in file identity or the checked bytes triggers a rebuild. Line ranges, cursor continuations, `read --ref`, and `transcript --last` can reuse a verified index. The streaming reader handles multi-segment lineages, compressed files, named tool matching, `--salvage`, and files outside the selected Codex home's session directories. The first indexed search can take longer while it builds the cache.
+For a single uncompressed Codex rollout in the selected home's `sessions` or `archived_sessions` directory, `context`, `read --item-id`, and time- or window-scoped searches can build a metadata cache in `$CODEX_HOME/state/plugins/thread-memory/rollout-index.sqlite3`. The rollout header must match the owner in the filename. Line ranges, cursor continuations, `read --ref`, and `transcript --last` can also reuse a verified index.
+
+Schema version 2 adds exact item IDs, the current window's usage estimate and per-turn capacities. The first build for each file after an upgrade repopulates its locations from the rollout. Subsequent queries index complete appended records in the same transaction as the usage update. A window boundary resets the counts while retaining turn capacities. Item lookups seek to candidate locations and check the original records, preserving repeated IDs in rollout order.
+
+For a thread resumed across multiple uncompressed files, `context` and `read --item-id` without a window filter can index each segment owned by the same thread. A pinned prefix is indexed separately from the complete file. This keeps records beyond the recorded cutoff out of the resumed thread. A continuing window can span segments, including one that starts with the previous turn still active.
+
+The first build can take longer. A change in file identity, truncation, or a mismatch in the checked file metadata or prefix and tail samples triggers a rebuild. The streaming reader handles unavailable indexes, cross-thread histories, other multi-segment queries, compressed files, named tool matching, `--salvage`, and files outside the selected Codex home's session directories.
 
 Each hit reports the field (`field`, `field_index`), match bounds (`match_start`, `match_end`), excerpt start (`text_offset`), and full field length (`text_total_chars`). Offsets count Unicode code points from zero, with the end excluded. A nonempty regex match that splits a UTF-16 surrogate pair covers the whole code point in the reported range.
 

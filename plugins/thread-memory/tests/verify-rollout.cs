@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
 using ZstdSharp;
 
 if (args.Length > 1)
@@ -28,6 +29,7 @@ var utf8 = new UTF8Encoding(false, true);
 
 try
 {
+    SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     await Help();
     Console.WriteLine("Passed command help layout and usage guidance.");
     await OptionValidation();
@@ -48,6 +50,8 @@ try
     Console.WriteLine("Passed keyword filtering, excerpts, and paging of chat messages.");
     await NativeItemIds();
     Console.WriteLine("Passed native item IDs, reference round-trips, and scoped exact lookups.");
+    await IncrementalIndex();
+    Console.WriteLine("Passed incremental context and item lookups, index invalidation, and streaming fallback.");
     await ForkHistory();
     Console.WriteLine("Passed physical fork cutoff, compressed inherited references, and copied subagent provenance.");
     await RetainedSubagentHistory();
@@ -732,6 +736,132 @@ async Task NativeItemIds()
         ["type"] = "message", ["id"] = itemId, ["role"] = "user", ["turn_id"] = "turn-a",
         ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = text }),
     });
+}
+
+async Task IncrementalIndex()
+{
+    string thread = Guid.NewGuid().ToString();
+    string path = RolloutPath(sessions, thread);
+    string header = Record(1, "session_meta", new JsonObject { ["id"] = thread });
+    const string id = "msg_repeat";
+    string[] read = ["read", "--item-id", id];
+    string Chat(int line, string itemId) => Record(line, "response_item", new JsonObject
+    {
+        ["type"] = "message", ["role"] = "user", ["id"] = itemId,
+        ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = $"message {line}" }),
+    });
+    string Usage(int line, int total) => Record(line, "token_usage_record", new JsonObject
+    {
+        ["turn_id"] = "a", ["response_id"] = $"r-{line}",
+        ["usage"] = new JsonObject { ["input_tokens"] = total - 5, ["total_tokens"] = total },
+    });
+    File.WriteAllText(path, header + Chat(2, id) + Usage(3, 300), utf8);
+    JsonElement first = await Query(thread, ["context"]);
+    Require(first.GetProperty("used_tokens").GetInt64() == 300, "Missing cold context sample.");
+    using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+    {
+        DataSource = Path.Combine(home, "state", "plugins", "thread-memory", "rollout-index.sqlite3"),
+        Pooling = false, Mode = SqliteOpenMode.ReadWrite,
+    }.ToString());
+    db.Open();
+    using var command = db.CreateCommand();
+    command.Parameters.AddWithValue("$owner", thread);
+    long Number(string sql)
+    {
+        command.CommandText = sql;
+        return (long)command.ExecuteScalar()!;
+    }
+    const string Used = "SELECT used_tokens FROM context_usage WHERE rollout IN (SELECT id FROM rollout_files WHERE owner_thread_id=$owner)";
+    const string Hits = "SELECT count(*) FROM record_locations WHERE item_id='msg_repeat' AND rollout IN (SELECT id FROM rollout_files WHERE owner_thread_id=$owner)";
+    Require(Number(Used) == 300 && Number(Hits) == 1, "Context must also populate the ID index.");
+
+    File.AppendAllText(path, Checkpoint(4, 1) + Chat(5, id) + Usage(6, 91) + Chat(7, "消息-7"), utf8);
+    ExpectLines(await Query(thread, [.. read, "--window", "current"]), 5);
+    ExpectLines(await Query(thread, [.. read, "--window", "previous"]), 2);
+    ExpectLines(await Query(thread, ["read", "--item-id", "消息-7"]), 7);
+    Require(Number(Used) == 91 && Number(Hits) == 2, "ID lookup must refresh context after append.");
+    var page = await Query(thread, [.. read, "--limit", "1"]);
+    ExpectLines(page, 2);
+    ExpectLines(await Query(thread, [.. read, "--limit", "1", "--cursor", page.GetProperty("next_cursor").GetString()!]), 5);
+    foreach (var query in new string[][] { read, ["context"] })
+        Require(JsonElement.DeepEquals(await Query(thread, query), await Query(thread, [.. query, "--salvage"])),
+            "An indexed result differs from streaming.");
+
+    File.WriteAllText(path, header + Chat(2, "msg_other") + Usage(3, 207), utf8);
+    ExpectLines(await Query(thread, read));
+    Require(Number(Used) == 207 && Number(Hits) == 0, "Truncation left stale context or IDs.");
+    File.WriteAllText(path, header + Chat(2, "msg_fresh") + Usage(3, 208), utf8);
+    ExpectLines(await Query(thread, ["read", "--item-id", "msg_fresh"]), 2);
+    Require(Number(Used) == 208, "Same-size rewrite left stale usage.");
+    string tail = Usage(4, 412);
+    File.AppendAllText(path, tail[..^4], utf8);
+    Require((await Query(thread, ["context"])).GetProperty("used_tokens").GetInt64() == 208,
+        "An incomplete final line should use the last valid reading.");
+    File.AppendAllText(path, tail[^4..], utf8);
+    Require((await Query(thread, ["context"])).GetProperty("used_tokens").GetInt64() == 412 &&
+        Number(Used) == 412, "A finished append did not update the cached reading.");
+
+    File.AppendAllText(path,
+        Record(5, "event_msg", new JsonObject { ["type"] = "exec_command_begin", ["id"] = "exec-1" }) +
+        Record(6, "event_msg", new JsonObject { ["type"] = "item_completed",
+            ["item"] = new JsonObject { ["type"] = "CommandExecution", ["id"] = "exec-1" } }) +
+        Record(7, "event_msg", new JsonObject { ["type"] = "task_started", ["id"] = "exec-1" }) +
+        Record(8, "response_item", new JsonObject { ["type"] = "function_call", ["id"] = "invalid label" }), utf8);
+    string[] tools = ["read", "--item-id", "exec-1", "--metadata-only"];
+    ExpectLines(await Query(thread, tools), 5, 6);
+    ExpectLines(await Query(thread, ["read", "--item-id", "invalid label"]));
+    Require(JsonElement.DeepEquals(await Query(thread, tools), await Query(thread, [.. tools, "--salvage"])),
+        "Tool and event IDs should have the same visibility with and without the index.");
+
+    // A busy writer must not leave readers stuck on an obsolete snapshot.
+    command.CommandText = "BEGIN IMMEDIATE";
+    command.ExecuteNonQuery();
+    try
+    {
+        File.AppendAllText(path, Chat(9, id) + Usage(10, 503), utf8);
+        ExpectLines(await Query(thread, read), 9);
+        Require((await Query(thread, ["context"])).GetProperty("used_tokens").GetInt64() == 503 &&
+            Number(Used) == 412, "A blocked refresh must fall back to streaming the appended data.");
+    }
+    finally
+    {
+        command.CommandText = "ROLLBACK";
+        command.ExecuteNonQuery();
+    }
+    await Query(thread, ["context"]);
+    Require(Number(Used) == 503 && Number(Hits) == 1, "Refresh should resume after the lock is released.");
+
+    // A resumed thread pins a prefix of an earlier file. The suffix stays visible
+    // to explicit queries of the full file, but must not leak into the new segment.
+    string owner = Guid.NewGuid().ToString();
+    string prior = RolloutPath(sessions, owner);
+    string prefix = Record(1, "session_meta", new JsonObject { ["id"] = owner }) +
+        Record(2, "event_msg", new JsonObject { ["type"] = "task_started", ["turn_id"] = "a", ["model_context_window"] = 5000 }) +
+        Chat(3, id) + Usage(4, 90);
+    File.WriteAllText(prior, prefix + Chat(5, id) + Usage(6, 900), utf8);
+    ExpectLines(await Query(owner, read), 3, 5);
+    string current = Path.Combine(sessions, $"rollout-2026-01-02T00-00-00-{owner}_{Guid.NewGuid():D}.jsonl");
+    File.WriteAllText(current, Record(5, "session_meta", new JsonObject
+    {
+        ["id"] = owner, ["history_base"] = new JsonObject
+        {
+            ["thread_id"] = owner, ["end_ordinal_exclusive"] = 5, ["end_byte_offset"] = utf8.GetByteCount(prefix)
+        },
+    }) + Chat(6, id), utf8);
+    ExpectLines(await Query(owner, read), 3, 2);
+    Require((await Query(owner, ["context"])).GetProperty("used_tokens").GetInt64() == 90,
+        "A segment with no usage inherited a total after the cutoff.");
+    File.AppendAllText(current, Usage(7, 145), utf8);
+    var continued = await Query(owner, ["context"]);
+    Require(continued.GetProperty("growth_tokens").GetInt64() == 60 &&
+        continued.GetProperty("context_window").GetInt64() == 5000, "Lost an earlier segment's baseline or capacity.");
+    File.AppendAllText(current, Checkpoint(8, 1) + Usage(9, 42), utf8);
+    foreach (var query in new string[][] { read, ["context"] })
+        Require(JsonElement.DeepEquals(await Query(owner, query), await Query(owner, [.. query, "--salvage"])),
+            "Resumed thread queries must match streaming after a reset.");
+    command.Parameters["$owner"].Value = owner;
+    Require(Number(Hits) == 4, "Expected the full file, pinned prefix, and resumed file to have separate indexes.");
+    ExpectLines(await Query("", [.. read, "--rollout", prior]), 3, 5);
 }
 
 async Task ForkHistory()

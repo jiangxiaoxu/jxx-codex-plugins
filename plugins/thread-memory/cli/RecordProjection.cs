@@ -127,6 +127,19 @@ internal static partial class RecordProjection
         return string.IsNullOrWhiteSpace(id) || MediaText.ContainsDataUrl(id) ? null : id;
     }
 
+    internal static string? IndexedItemId(HistoryRow row)
+    {
+        // A standalone event exposes its own ID only through tool metadata.
+        if (row.Type == "event_msg" && row.ItemType is not ("item_started" or "item_completed"))
+            return row.Payload.Text("id") is { } eventId && HistoryTools.IsMetadataLabel(eventId)
+                && HistoryTools.IsTool(row) ? eventId : null;
+
+        // For response and nested items both projections read the same ID. Only
+        // check for a tool when its stricter label filter could suppress that ID.
+        var id = ItemId(row);
+        return id is not null && !HistoryTools.IsMetadataLabel(id) && HistoryTools.IsTool(row) ? null : id;
+    }
+
     internal static bool IsSummary(string? type) => type is "compaction" or "compaction_summary" or "context_compaction";
 
     internal static JsonObject? Encrypted(JsonElement envelope)

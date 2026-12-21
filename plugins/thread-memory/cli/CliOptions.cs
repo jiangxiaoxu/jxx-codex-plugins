@@ -104,8 +104,8 @@ internal sealed class CliOptions
                 if (options.Command is not ("memory" or "search" or "transcript") || options.Pattern is not null)
                     throw Invalid(export ? "Unexpected attachment export argument. Repeat --id or pipe IDs to --id -."
                         : media ? $"Unexpected argument for {options.Command}." : $"Unexpected argument: {argument}.");
-                if (options.Command == "memory" && argument is not ("topics" or "read" or "write" or "delete"))
-                    throw Invalid($"Unknown memory action: {argument}. Use topics, read, write, or delete.");
+                if (options.Command == "memory" && argument is not ("overview" or "topics" or "read" or "write" or "delete"))
+                    throw Invalid($"Unknown memory action: {argument}. Use overview, topics, read, write, or delete.");
                 options.Pattern = argument;
                 continue;
             }
@@ -122,7 +122,7 @@ internal sealed class CliOptions
                 throw Invalid(media
                     ? $"Unknown option for {options.Command}."
                     : $"Unknown option for {options.Command}: {rawName}.");
-            bool repeatable = name is "--previous" or "--role" or "--type" || name == "--id" && export;
+            bool repeatable = name is "--previous" or "--role" or "--type" or "--note" || name == "--id" && export;
             if (options.values.TryGetValue(name, out var occurrences) && !repeatable)
                 throw Invalid($"{options.Command} accepts {name} only once.");
             string? value = equals < 0 ? null : argument[(equals + 1)..];
@@ -202,14 +202,17 @@ internal sealed class CliOptions
         if (Command == "memory")
         {
             if (Pattern is null)
-                throw Invalid("memory requires topics, read, write, or delete.");
+                throw Invalid("memory requires overview, topics, read, write, or delete.");
             Exclusive("--thread", "--parent");
-            if (Has("--parent") && Pattern is not ("topics" or "read"))
-                throw Invalid("--parent is available only for memory topics and memory read.");
+            if (Has("--parent") && Pattern is not ("overview" or "topics" or "read"))
+                throw Invalid("--parent is available only for memory overview, topics, and read.");
             if (Pattern is "read" or "write")
             {
-                if (string.IsNullOrWhiteSpace(One("--note")))
+                var notes = Many("--note");
+                if (notes.Count == 0 || notes.Any(string.IsNullOrWhiteSpace))
                     throw Invalid($"memory {Pattern} requires --note ID. Use --note main for the main note.");
+                if (Pattern == "write" && notes.Count > 1)
+                    throw Invalid("memory write accepts --note only once.");
             }
             else if (Has("--note"))
             {

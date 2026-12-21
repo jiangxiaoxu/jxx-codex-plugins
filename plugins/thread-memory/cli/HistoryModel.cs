@@ -39,7 +39,7 @@ internal sealed class WindowIds(IReadOnlyList<HistorySegment> segments)
 
     private static Guid? HeaderId(HistorySegment segment) => Read(segment.Header.Get("context_window"), "window_id");
 
-    private static Guid? Read(JsonElement value, string field) =>
+    internal static Guid? Read(JsonElement value, string field) =>
         Guid.TryParseExact(value.Text(field), "D", out var id) ? id : null;
 }
 
