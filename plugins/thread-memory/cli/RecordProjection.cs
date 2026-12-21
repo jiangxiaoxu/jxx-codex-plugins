@@ -112,6 +112,21 @@ internal static partial class RecordProjection
     internal static string? NonemptyText(JsonElement value, string field) =>
         value.Text(field) is { Length: > 0 } text ? text : null;
 
+    internal static string? ItemId(HistoryRow row, JsonObject? tool = null)
+    {
+        if (tool is not null)
+            return tool["item_id"]?.GetValue<string>();
+
+        // Other payload IDs can identify a session or an event, not an item.
+        var id = row.Type switch
+        {
+            "response_item" or "inter_agent_communication" or "realtime_item" => row.Payload.Text("id"),
+            "event_msg" when row.ItemType is "item_started" or "item_completed" => row.Payload.Get("item").Text("id"),
+            _ => null,
+        };
+        return string.IsNullOrWhiteSpace(id) || MediaText.ContainsDataUrl(id) ? null : id;
+    }
+
     internal static bool IsSummary(string? type) => type is "compaction" or "compaction_summary" or "context_compaction";
 
     internal static JsonObject? Encrypted(JsonElement envelope)

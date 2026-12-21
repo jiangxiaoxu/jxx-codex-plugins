@@ -41,17 +41,19 @@ internal static class HistoryRecords
 
         if (args.Command == "read")
         {
+            var itemId = args.One("--item-id");
             var field = args.One("--field");
             int? fieldIndex = args.Has("--field-index") ? args.Integer("--field-index", 0, minimum: 0) : null;
             var chars = CharacterRange(args);
             bool metadataOnly = args.Has("--metadata-only");
-            bool includeEmpty = field is null && fieldIndex is null && chars is null && IsSingleLine(args.One("--lines"));
+            bool includeEmpty = field is null && fieldIndex is null && chars is null
+                && (itemId is not null || IsSingleLine(args.One("--lines")));
             var items = new JsonArray();
             string? last = null;
             foreach (var (row, _) in Resume(rows, cursor, 0))
             {
                 var view = RecordProjection.Project(row);
-                if (!Match(row, view))
+                if (!Match(row, view) || itemId is not null && RecordProjection.ItemId(row, view.Tool) != itemId)
                     continue;
                 var all = RecordProjection.Readable(view.Fields);
                 var selected = Select(all, field, fieldIndex);
@@ -436,6 +438,8 @@ internal static class HistoryRecords
         if (view.Tool is not null)
             foreach (var property in view.Tool)
                 locator[property.Key] = property.Value?.DeepClone();
+        else if (RecordProjection.ItemId(row) is { } itemId)
+            locator["item_id"] = itemId;
         return locator;
     }
 

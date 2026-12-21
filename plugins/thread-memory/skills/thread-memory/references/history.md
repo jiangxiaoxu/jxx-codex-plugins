@@ -30,7 +30,7 @@ For modern user messages, `--role user --type response_item` selects message rec
 
 ```powershell
 & $cli search @source 'phrase' --role user --type response_item --origin current --limit 5 |
-    jq -c '.items |= map({kind, item_type, event_type, origin, path, line, timestamp, turn_id, text, ref, text_truncated})'
+    jq -c '.items |= map({kind, item_type, item_id, event_type, origin, path, line, timestamp, turn_id, text, ref, text_truncated})'
 ```
 
 Compare the record types, source paths and lines, and available turn or message metadata. Cite one source for a confirmed duplicate and keep distinct messages with identical excerpts.
@@ -54,7 +54,13 @@ The `jq` projection above keeps `next_cursor` and diagnostics. Check `missing_ba
 
 ### Read more of one record
 
-Pass a `ref` from `search` or JSON `transcript` to `read --ref` with the same source. The text is in `.items[].fields[].text`. Use `path` and `line` to locate the source. The excerpt cap defaults to 1,000 characters with a ref and 400 for `search` or plain `read`. Raise `--max-chars` and, if needed, `--budget-chars` to read more.
+JSON `transcript`, `search`, and `read` (including `read --ref`) expose `item_id` when available. Pass the full, case-sensitive ID to `read --item-id ID`. Multiple records can share an ID. Add `--window` or `--turn` to narrow the scope. An empty `items` array means no match in that scope.
+
+```powershell
+& $cli read @source --item-id '<item_id>' --window current
+```
+
+To reopen a specific occurrence, field, or excerpt, pass its `ref` to `read --ref` with the same source. This also works for records without an ID. The text is in `.items[].fields[].text`. Use `path` and `line` to locate the source. The excerpt cap defaults to 1,000 characters with a ref and 400 for `search` or plain `read`. Raise `--max-chars` and, if needed, `--budget-chars` to read more.
 
 For a search ref, `text_truncated` means the automatic excerpt omitted part of the matching field. Use `--chars START:END` for a zero-based slice with the end excluded. On an explicit or saved slice, `text_truncated` means the budget cut the requested range.
 
@@ -213,11 +219,19 @@ Check `.status`, candidate counts, and reported boundaries or gaps before readin
 
 Pass a recovered `image_id` to `export-image --id ID --original` for full resolution. For thumbnails, use `recover --export-images` with a positive image limit. Only add `--scale` or `--max-resolution` to `recover` when exporting.
 
+### Estimate current context usage
+
+Run `& $cli context @source` for the selected thread's own usage in the open window. Omit `--window`. Check `window_id` and the latest usage `timestamp` before comparing readings.
+
+`used_tokens` estimates occupancy from the latest recorded response total. `growth_tokens` subtracts the window's first recorded input count (`initial_tokens`) and can be negative. `used_percent` uses the recorded model limit (`context_window`). Missing values are `null`.
+
+The rollout can lag behind live work. Use `get_context_remaining` for your own remaining budget. To estimate growth over a shorter interval, subtract the later reading from the earlier one in the same live window.
+
 ### Inspect saved instructions or token counts
 
 `instructions --window N --role developer --limit 5` lists developer messages recorded in the selected window's replacement history. Use `--item N --chars 0:240` to read an excerpt by `.checkpoint_item` in the full replacement history. With `status: ok`, an empty result means no matching text. With `status: no_replacement_history`, use `read --window N --role system --role developer` to inspect earlier records from the same source. The instructions carried into the next window are unknown.
 
-`tokens` and `windows --with-tokens` accumulate model usage across responses. Repeated context can count many times. To estimate how much context your work added, compare two `get_context_remaining` readings in the same live window.
+`tokens` and `windows --with-tokens` accumulate model usage across responses. Repeated context can count many times.
 
 `windows --with-tokens` counts each full window, even when time or origin filters select it. Use `tokens` for totals over matching records only.
 

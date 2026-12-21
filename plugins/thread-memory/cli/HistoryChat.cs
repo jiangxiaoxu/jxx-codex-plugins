@@ -205,6 +205,8 @@ internal static partial class HistoryChat
             ["ref"] = row.Ref("transcript"),
         };
         AddProvenance(row, result);
+        if (RecordProjection.ItemId(row) is { } itemId)
+            result["item_id"] = itemId;
         if (!string.IsNullOrEmpty(recordedPhase))
             result["phase"] = recordedPhase;
         if (asynchronous)
