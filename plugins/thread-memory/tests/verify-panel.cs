@@ -1065,6 +1065,20 @@ static async Task VerifyCleanup(string home, string panel, string cli)
         "Cleanup must preserve the read timestamp for an archived thread.");
     Check(!CleanupIds(await mcp.Tool("handoff_cleanup")).Any(), "Cleanup left deleted rollout search entries behind.");
 
+    string usageThread = NewId();
+    Execute(MemoryDatabase(home), """
+        CREATE TABLE IF NOT EXISTS usage_snapshots (
+            thread_id TEXT NOT NULL, window_id TEXT NOT NULL, reported_at INTEGER NOT NULL, used_tokens INTEGER NOT NULL,
+            PRIMARY KEY (thread_id, window_id)
+        ) WITHOUT ROWID;
+        INSERT INTO usage_snapshots VALUES ($thread, $window, 0, 25000);
+        """, ("$thread", usageThread), ("$window", NewId()));
+    Check(CleanupIds(await mcp.Tool("handoff_cleanup")).SequenceEqual([usageThread]),
+        "A thread with only a usage baseline must appear in the cleanup preview.");
+    await mcp.Tool("handoff_cleanup", new { thread_ids = new[] { usageThread } });
+    Check(MemoryScalar(home, "SELECT COUNT(*) FROM usage_snapshots WHERE thread_id = $id", usageThread) == 0,
+        "Confirmed cleanup must remove the deleted thread's usage baseline.");
+
     string legacyHookThread = NewId();
     Execute(MemoryDatabase(home), """
         CREATE TABLE IF NOT EXISTS hook_diagnostics (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL,

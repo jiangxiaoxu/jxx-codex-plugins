@@ -9,7 +9,7 @@ This repository is a local Codex plugin marketplace. It has no root-level packag
 | `task-memory` | `plugins/task-memory/skills/`, `src/`, and `scripts/commands/` | Run the plugin test suite and packed-artifact check. |
 | `context-window-rollover-reminder` | `plugins/context-window-rollover-reminder/hooks/`, `skills/`, `scripts/`, and `tests/` | Run Python unittest discovery, the audit skill validator, and the plugin manifest validator. |
 | `subagent-reasoning-cap` | `plugins/subagent-reasoning-cap/src/` and `hooks/` | Build the Windows x64 Native AOT executable, verify hook stdin/stdout, and validate the plugin manifest. |
-| `thread-memory` | `plugins/thread-memory/src/`, `cli/`, `imaging/`, `panel/`, and `skills/thread-memory/` | Package the Windows x64 Native AOT binaries, run the C# verification scripts, and validate the skill and plugin manifest. |
+| `thread-memory` | `plugins/thread-memory/src/`, `cli/`, `hooks/`, `imaging/`, `panel/`, and `skills/thread-memory/` | Package the Windows x64 Native AOT binaries, run the C# verification scripts, and validate the skill and plugin manifest. |
 
 For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, marketplace entry, and root README inventory aligned when plugin identity, placement, or availability changes.
 
@@ -22,6 +22,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
 | `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |
+| Thread Memory context usage reports | `plugins/thread-memory/hooks/hooks.json`, `cli/UsageHook.cs`, `cli/HistoryTokens.cs`, and `tests/verify-hook.cs`. |
 | Thread Memory panel and cleanup | `plugins/thread-memory/panel/`, its bundled resources in `panel/assets/`, and `.mcp.json`. |
 | Rollout inspection, search, recovery, and attachment export | `plugins/thread-memory/cli/`, the Thread Memory skill and references, and plugin tests. |
 | Thread Memory thumbnail decoding and encoding | `plugins/thread-memory/imaging/`, the CLI's `ThumbnailNative.cs`, and `tests/verify-media.cs`. |
@@ -32,7 +33,7 @@ For context rollover hook behavior, configuration, and maintenance, see [Context
 
 For the reasoning cap hook, see [Subagent Reasoning Cap](subagent-reasoning-cap.md).
 
-For thread notes and local rollout queries, see [Thread Memory](thread-memory.md).
+For thread notes, context usage reports, and local rollout queries, see [Thread Memory](thread-memory.md).
 
 Always run `git diff --check` and the checks owned by the changed plugin. Resolve the installed validator paths instead of hard-coding a user-specific location.
 
@@ -70,6 +71,7 @@ From the repository root on Windows x64, first [build and bundle the native bina
 
 ```text
 dotnet run --file plugins/thread-memory/tests/verify-rollout.cs
+dotnet run --file plugins/thread-memory/tests/verify-hook.cs
 dotnet run --file plugins/thread-memory/tests/verify-media.cs
 dotnet run --file plugins/thread-memory/tests/verify-memory.cs
 dotnet run --file plugins/thread-memory/tests/verify-panel.cs

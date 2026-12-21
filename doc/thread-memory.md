@@ -298,6 +298,20 @@ Run `& $cli context` for your own thread or `& $cli context --thread $thread` fo
 
 Unavailable values are `null`. After a reset, counts start over even if the same turn continues. The result carries `estimated: true` because recorded usage can lag behind live work. Use `get_context_remaining` to check your own remaining budget.
 
+### Automatic usage reports
+
+After a matching tool succeeds, Codex runs the [PostToolUse hook](../plugins/thread-memory/hooks/hooks.json) asynchronously. Codex may deliver the estimate to the calling thread on a later turn. The report in `hookSpecificOutput.additionalContext` contains only usage figures.
+
+```text
+<context_window_usage>Estimated usage: 325,000 / 828,400 tokens (39.2% used). 503,400 tokens remaining.</context_window_usage>
+```
+
+The first valid observation for each `thread_id` and `window_id` pair is silent. It starts the clock and uses the window's `initial_tokens` as the growth baseline. A later tool call triggers a report only when at least three minutes have elapsed and `used_tokens` has grown by at least 25,000. Each report resets both baselines to the current time and `used_tokens`. The hook stores them in the optional `usage_snapshots` table in `$CODEX_HOME/state/plugins/thread-memory/handoff.sqlite3`. The panel removes these rows during deleted-thread cleanup.
+
+The internal command `Thread-Memory.exe hook post-tool-use` reads JSON from stdin and uses the same estimate as `context`. It checks the rollout at `transcript_path` against `session_id` and any supplied `agent_id`, and matches `turn_id` to the latest usage record. Invalid input, missing usage or capacity, and calls below either threshold all produce empty stdout and exit code `0`.
+
+If reports stop after a plugin update, check the hook's approval status. On clients that verify the plugin's contents, even a version change in the manifest can require fresh approval.
+
 ### Cumulative usage
 
 `tokens` reports all recorded token categories for a window, time range, or other record scope. Choose `--by-response` for individual response usage or `--by-summary` for encrypted summary counts. Both `--limit` and `--cursor` require one of these detail modes.
@@ -339,7 +353,9 @@ Schema version 2 adds exact item IDs, the current window's usage estimate and pe
 
 For a thread resumed across multiple uncompressed files, `context` and `read --item-id` without a window filter can index each segment owned by the same thread. A pinned prefix is indexed separately from the complete file. This keeps records beyond the recorded cutoff out of the resumed thread. A continuing window can span segments, including one that starts with the previous turn still active.
 
-The first build can take longer. A change in file identity, truncation, or a mismatch in the checked file metadata or prefix and tail samples triggers a rebuild. The streaming reader handles unavailable indexes, cross-thread histories, other multi-segment queries, compressed files, named tool matching, `--salvage`, and files outside the selected Codex home's session directories.
+For a fork with a linked history, `context` and the usage hook also reuse the indexed prefix of the source thread. Only its window boundaries carry over. Usage and turn capacities come from the selected thread.
+
+The first build can take longer. A change in file identity, truncation, or a mismatch in the checked file metadata or prefix and tail samples triggers a rebuild. The streaming reader handles unavailable indexes, other cross-thread and multi-segment queries, compressed files, named tool matching, `--salvage`, and files outside the selected Codex home's session directories.
 
 Each hit reports the field (`field`, `field_index`), match bounds (`match_start`, `match_end`), excerpt start (`text_offset`), and full field length (`text_total_chars`). Offsets count Unicode code points from zero, with the end excluded. A nonempty regex match that splits a UTF-16 surrogate pair covers the whole code point in the reported range.
 
@@ -471,6 +487,7 @@ Run the file-based C# integration checks after packaging the native files. Each 
 
 ```text
 dotnet run --file plugins/thread-memory/tests/verify-rollout.cs
+dotnet run --file plugins/thread-memory/tests/verify-hook.cs
 dotnet run --file plugins/thread-memory/tests/verify-media.cs
 dotnet run --file plugins/thread-memory/tests/verify-memory.cs
 dotnet run --file plugins/thread-memory/tests/verify-panel.cs
@@ -479,4 +496,4 @@ python <skill-creator>/scripts/quick_validate.py plugins/thread-memory/skills/th
 python <plugin-creator>/scripts/validate_plugin.py plugins/thread-memory
 ```
 
-The panel UI check uses an installed Chrome or Edge with a temporary browser profile and a simulated Codex host.
+The hook check verifies the registration and exercises the packaged command through stdin and stdout. The panel UI check uses an installed Chrome or Edge with a temporary browser profile and a simulated Codex host.

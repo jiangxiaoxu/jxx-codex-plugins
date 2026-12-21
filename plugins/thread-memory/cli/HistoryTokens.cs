@@ -18,7 +18,9 @@ internal sealed class HistoryTokens
     private readonly Dictionary<string, Response> responses = new(StringComparer.Ordinal);
     private readonly List<Summary> summaries = [];
 
-    internal static JsonObject Context(HistorySource source)
+    internal static JsonObject Context(HistorySource source) => ReadContext(source).Report(source.ThreadId);
+
+    internal static ContextUsage ReadContext(HistorySource source)
     {
         var context = source.IndexedContext();
         if (context is null)
@@ -27,7 +29,7 @@ internal sealed class HistoryTokens
             foreach (var row in source.Rows(scoped: false, includeRevision: false))
                 context.Add(row);
         }
-        return context.Report(source.ThreadId);
+        return context;
     }
 
     internal static JsonObject Run(CliOptions args, HistorySource source)
@@ -183,6 +185,7 @@ internal sealed class ContextUsage(Guid? windowId)
     internal string? Turn { get; set; }
     internal string? Timestamp { get; set; }
     internal Dictionary<string, long> Capacities { get; } = new(StringComparer.Ordinal);
+    internal long? Capacity => Turn is not null && Capacities.TryGetValue(Turn, out long limit) ? limit : null;
 
     internal void Add(HistoryRow row)
     {
@@ -214,7 +217,7 @@ internal sealed class ContextUsage(Guid? windowId)
 
     internal JsonObject Report(string? threadId)
     {
-        long? capacity = Turn is not null && Capacities.TryGetValue(Turn, out long limit) ? limit : null;
+        long? capacity = Capacity;
         return new JsonObject
         {
             ["thread_id"] = threadId,
