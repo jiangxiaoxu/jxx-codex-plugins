@@ -27,11 +27,12 @@ internal sealed class CliOptions
         ["memory"] = "--thread --parent --codex-home --note",
         ["inspect"] = Source,
         ["lineage"] = Source,
+        ["context"] = Source,
         ["windows"] = $"{Source} {Time} {Page} --window --with-tokens",
         ["tokens"] = $"{Source} {Scope} {Page} --by-response --by-summary",
         ["inventory"] = $"{Source} {Scope} {Filter} {Page}",
         ["search"] = $"{Source} {Scope} {Filter} {TextPage} --tool --regex --ignore-case --before --after",
-        ["read"] = $"{Source} {Scope} {Filter} {TextPage} --tool --ref --metadata-only --field --field-index --chars",
+        ["read"] = $"{Source} {Scope} {Filter} {TextPage} --tool --item-id --ref --metadata-only --field --field-index --chars",
         ["tool-input"] = $"{Source} --id --lines --pointer --budget-chars --cursor",
         ["tool-output"] = $"{Source} --id --lines --pointer --budget-chars --cursor",
         ["instructions"] = $"{Source} {TextPage} --window --role --item --chars",
@@ -248,13 +249,15 @@ internal sealed class CliOptions
             throw Invalid("tokens --limit and --cursor require --by-response or --by-summary.");
         if (Command == "recover" && !Has("--export-images") && (Has("--scale") || Has("--max-resolution")))
             throw Invalid("recover --scale and --max-resolution require --export-images.");
+        if (Has("--item-id") && string.IsNullOrWhiteSpace(One("--item-id")))
+            throw Invalid("--item-id requires a nonempty ID.");
         if (Has("--ref"))
         {
             if (new[] { "--segment", "--lines", "--turn", "--window", "--since", "--until" }.Any(Has) ||
                 One("--origin") is string origin && origin != "all")
                 throw Invalid("--ref selects a record in place of the history filters.");
             if (Command == "read" &&
-                new[] { "--type", "--role", "--field", "--field-index", "--tool", "--metadata-only", "--cursor" }.Any(Has))
+                new[] { "--type", "--role", "--field", "--field-index", "--tool", "--item-id", "--metadata-only", "--cursor" }.Any(Has))
                 throw Invalid("--ref already selects the record and text projection.");
         }
         if (Has("--metadata-only") && Has("--chars"))

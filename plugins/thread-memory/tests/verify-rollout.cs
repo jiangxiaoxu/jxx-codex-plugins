@@ -36,6 +36,8 @@ try
     Console.WriteLine("Passed scoped history, references, and latest messages after append.");
     await WindowSelectors();
     Console.WriteLine("Passed window UUIDs, previous boundaries, and open window filtering.");
+    await ContextUsage();
+    Console.WriteLine("Passed current context estimates, turn capacities, and window resets.");
     await InstructionHistory();
     Console.WriteLine("Passed instruction snapshot availability, filtering, and paging.");
     await CompactReferenceGolden();
@@ -44,6 +46,8 @@ try
     Console.WriteLine("Passed Unicode regex hits and reference round-trips.");
     await TranscriptSearch();
     Console.WriteLine("Passed keyword filtering, excerpts, and paging of chat messages.");
+    await NativeItemIds();
+    Console.WriteLine("Passed native item IDs, reference round-trips, and scoped exact lookups.");
     await ForkHistory();
     Console.WriteLine("Passed physical fork cutoff, compressed inherited references, and copied subagent provenance.");
     await RetainedSubagentHistory();
@@ -82,7 +86,7 @@ async Task Help()
     (string Name, string[] Commands)[] groups =
     [
         ("Notes", ["memory"]),
-        ("Chat and history", ["transcript", "search", "read", "inspect", "lineage", "windows", "tokens", "inventory",
+        ("Chat and history", ["transcript", "search", "read", "inspect", "lineage", "windows", "context", "tokens", "inventory",
             "instructions", "recover"]),
         ("Tool calls", ["tool-input", "tool-output"]),
         ("Attachments", ["images", "attachments", "export-image", "export-audio"]),
@@ -130,6 +134,9 @@ async Task Help()
         "Source and storage:", "--salvage");
     DescribesTogether(tokens, "--cursor", "--by-response", "--by-summary");
 
+    string context = await HelpText("context", "--help");
+    InOrder(context, "Thread-Memory context", "Source and storage:", "--thread", "--rollout", "--salvage");
+
     string inspect = await HelpText("inspect", "--help");
     DescribesTogether(inspect, "segments", "checkpoint_count", "window boundaries", "checkpoints", "five");
     string windows = await HelpText("windows", "--help");
@@ -176,6 +183,8 @@ async Task OptionValidation()
     await ExpectError(thread, ["transcript", "--limit", "1", "--limit=2"], "invalid_arguments");
     await ExpectError(thread, ["search", "needle", "-B", "1", "--before", "2"], "invalid_arguments");
     await ExpectError(thread, ["tokens", "--limit", "1"], "invalid_arguments");
+    await ExpectError(thread, ["context", "--window", "current"], "invalid_arguments");
+    await ExpectError(thread, ["context", "--turn", "turn-1"], "invalid_arguments");
     foreach (var mode in new[] { "--by-response", "--by-summary" })
         ExpectLines(await Query(thread, ["tokens", mode, "--limit", "1"]));
     await ExpectError(thread, ["recover", "--role", "tool"], "invalid_arguments");
@@ -296,6 +305,86 @@ async Task WindowSelectors()
         (await Query(inherited, ["recover", "--window", laterWindow])).GetProperty("status").GetString() == "window_not_found",
         "A later fork header must not supply a UUID for the source's synthetic boundary.");
     ExpectLines(await Query(inherited, ["transcript", "--window", childWindow]), 3);
+}
+
+async Task ContextUsage()
+{
+    string thread = Guid.NewGuid().ToString();
+    string path = RolloutPath(sessions, thread);
+    string first = Guid.NewGuid().ToString();
+    string current = Guid.NewGuid().ToString();
+    File.WriteAllText(path, Record(1, "session_meta", new JsonObject
+    {
+        ["id"] = thread, ["context_window"] = new JsonObject { ["window_id"] = first },
+    }) + Start(2, "a", 4096) + Usage(3, "a", 100, 125) + Usage(4, "a", 200, 256), utf8);
+    JsonElement context = await Query(thread, ["context"]);
+    Require(context.GetProperty("estimated").GetBoolean() && context.GetProperty("window_id").GetString() == first &&
+        context.GetProperty("initial_tokens").GetInt64() == 100 && context.GetProperty("used_tokens").GetInt64() == 256 &&
+        context.GetProperty("growth_tokens").GetInt64() == 156 && context.GetProperty("used_percent").GetDecimal() == 6.25m &&
+        (await Query(thread, ["tokens", "--window", "current"])).GetProperty("totals").GetProperty("total_tokens").GetInt64() == 381,
+        "Context should use the latest response while tokens still sums both responses.");
+
+    string child = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, child), Record(5, "session_meta", new JsonObject
+    {
+        ["id"] = child, ["forked_from_id"] = thread, ["history_mode"] = "paginated",
+        ["history_base"] = new JsonObject
+        {
+            ["thread_id"] = thread, ["end_ordinal_exclusive"] = 5, ["end_byte_offset"] = new FileInfo(path).Length,
+        },
+    }), utf8);
+    JsonElement inherited = await Query(child, ["context"]);
+    Require(inherited.GetProperty("used_tokens").ValueKind == JsonValueKind.Null &&
+        inherited.GetProperty("initial_tokens").ValueKind == JsonValueKind.Null,
+        "A fork should not report the parent's responses as its own context usage.");
+
+    File.AppendAllText(path, Start(5, "b", 3072) + Record(6, "compacted", new JsonObject
+    {
+        ["window_number"] = 1, ["previous_window_id"] = first, ["window_id"] = current,
+        ["replacement_history"] = new JsonArray(),
+    }), utf8);
+    JsonElement reset = await Query(thread, ["context"]);
+    Require(reset.GetProperty("window_id").GetString() == current &&
+        reset.GetProperty("turn_id").ValueKind == JsonValueKind.Null &&
+        reset.GetProperty("timestamp").ValueKind == JsonValueKind.Null &&
+        reset.GetProperty("context_window").ValueKind == JsonValueKind.Null &&
+        reset.GetProperty("initial_tokens").ValueKind == JsonValueKind.Null &&
+        reset.GetProperty("used_tokens").ValueKind == JsonValueKind.Null &&
+        reset.GetProperty("growth_tokens").ValueKind == JsonValueKind.Null &&
+        reset.GetProperty("used_percent").ValueKind == JsonValueKind.Null,
+        "An empty open window should not reuse any token counts from the closed window.");
+
+    File.AppendAllText(path, Usage(7, "b", 800, 900) +
+        Start(8, "c", 8192) + Usage(9, "b", 600, 650) + Usage(10, "c", 950, null), utf8);
+    JsonElement latest = await Query(child, ["context", "--thread", thread]);
+    Require(latest.GetProperty("thread_id").GetString() == thread && latest.GetProperty("turn_id").GetString() == "b" &&
+        latest.GetProperty("timestamp").GetString() == Stamp(9) &&
+        latest.GetProperty("window_id").GetString() == current && latest.GetProperty("initial_tokens").GetInt64() == 800 &&
+        latest.GetProperty("used_tokens").GetInt64() == 650 && latest.GetProperty("growth_tokens").GetInt64() == -150 &&
+        latest.GetProperty("context_window").GetInt64() == 3072 && latest.GetProperty("used_percent").GetDecimal() == 21.16m,
+        "A delayed response should use its turn's pre-reset capacity and preserve negative growth despite a missing later total.");
+    Require(JsonElement.DeepEquals(latest, await Query("", ["context", "--rollout", path])),
+        "Explicit thread and rollout selectors should give the same context estimate.");
+
+    File.AppendAllText(path, Checkpoint(11, 2) + Usage(12, "unknown", null, 75), utf8);
+    JsonElement partial = await Query(thread, ["context"]);
+    Require(partial.GetProperty("window_id").ValueKind == JsonValueKind.Null &&
+        partial.GetProperty("used_tokens").GetInt64() == 75 && partial.GetProperty("initial_tokens").ValueKind == JsonValueKind.Null &&
+        partial.GetProperty("growth_tokens").ValueKind == JsonValueKind.Null &&
+        partial.GetProperty("context_window").ValueKind == JsonValueKind.Null &&
+        partial.GetProperty("used_percent").ValueKind == JsonValueKind.Null,
+        "Missing input, window ID, or matching turn capacity should leave only the known total.");
+
+    static string Start(int line, string turn, int capacity) => Record(line, "event_msg", new JsonObject
+    {
+        ["type"] = "task_started", ["turn_id"] = turn, ["model_context_window"] = capacity,
+    });
+
+    static string Usage(int line, string turn, int? input, int? total) => Record(line, "token_usage_record", new JsonObject
+    {
+        ["turn_id"] = turn, ["response_id"] = $"response-{line}",
+        ["usage"] = new JsonObject { ["input_tokens"] = input, ["total_tokens"] = total },
+    });
 }
 
 async Task InstructionHistory()
@@ -600,6 +689,49 @@ async Task TranscriptSearch()
         "Streaming, indexed, and tail queries should agree on the matching messages and their excerpts.");
     ExpectLines(await Query(thread, [.. filter, "--last", "1"]), 6);
     ExpectLines(await Query(thread, [.. filter, "--ignore-case", "--last", "2"]), 5, 6);
+}
+
+async Task NativeItemIds()
+{
+    const string id = "msg_Ab12";
+    string thread = Guid.NewGuid().ToString();
+    File.WriteAllText(RolloutPath(sessions, thread),
+        Record(1, "session_meta", new JsonObject { ["id"] = thread }) +
+        Checkpoint(2, 1) +
+        IdentifiedMessage(3, id, "native message") +
+        IdentifiedMessage(4, id + "3", "longer ID") +
+        IdentifiedMessage(5, id.ToLowerInvariant(), "different case") +
+        Message(6, "message without ID"), utf8);
+
+    string[][] queries = [["transcript"], ["search", "message"], ["read", "--lines", "3:6"]];
+    foreach (string[] query in queries)
+    {
+        JsonElement page = await Query(thread, query);
+        JsonElement message = Item(page);
+        string reference = message.GetProperty("ref").GetString()!;
+        Require(message.GetProperty("item_id").GetString() == id && reference != id &&
+            Item(await Query(thread, ["read", "--ref", reference])).GetProperty("item_id").GetString() == id,
+            $"{query[0]} should retain the recorded message ID alongside its reusable ref.");
+        JsonElement missing = page.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("line").GetInt32() == 6);
+        Require(!missing.TryGetProperty("item_id", out var value) || value.ValueKind == JsonValueKind.Null,
+            $"{query[0]} should not invent an item ID for a message without one.");
+    }
+
+    string[] lookup = ["read", "--item-id", id];
+    JsonElement exact = await Query(thread, lookup);
+    ExpectLines(exact, 3);
+    Require(Item(exact).GetProperty("fields")[0].GetProperty("text").GetString() == "native message",
+        "An exact item ID should reopen the matching message body.");
+    ExpectLines(await Query(thread, ["read", "--item-id", "msg_unknown"]));
+    ExpectLines(await Query(thread, [.. lookup, "--window", "current", "--turn", "turn-a"]), 3);
+    ExpectLines(await Query(thread, [.. lookup, "--window", "previous"]));
+    ExpectLines(await Query(thread, [.. lookup, "--turn", "turn-b"]));
+
+    static string IdentifiedMessage(int line, string itemId, string text) => Record(line, "response_item", new JsonObject
+    {
+        ["type"] = "message", ["id"] = itemId, ["role"] = "user", ["turn_id"] = "turn-a",
+        ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = text }),
+    });
 }
 
 async Task ForkHistory()

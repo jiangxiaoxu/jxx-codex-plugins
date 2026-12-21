@@ -11,10 +11,12 @@ $cli = (Resolve-Path 'plugins/thread-memory/bin/Thread-Memory.exe').Path
 & $cli memory topics                                      # List the thread's other notes (topic notes).
 & $cli memory read --note main                            # Read the main note.
 & $cli memory read --note '<topic-id>'                     # Read a topic by its ID from memory topics.
+& $cli context                                            # Estimate usage and growth in the open window.
 & $cli transcript --last 6 --format markdown               # Read up to six recent chat messages.
 & $cli transcript --window previous --role user --last 6   # Read user requests from the last closed window.
 & $cli transcript 'phrase' -i --role user --last 6          # Find a phrase in user messages, ignoring case.
 & $cli search 'phrase' --limit 5                            # Find up to five rollout record hits.
+& $cli read --item-id '<item_id>'                           # Look up a recorded response item by its exact ID.
 & $cli read --ref '<ref-from-search>'                       # Expand one excerpt when needed.
 & $cli search '<tool-id>' --role tool                       # Find a tool record by call_id or item_id.
 ```
@@ -266,11 +268,27 @@ Use `instructions --window previous` for system and developer messages in the la
 
 ## Token usage
 
+### Open window
+
+Run `& $cli context` for your own thread or `& $cli context --thread $thread` for another thread. The command reads the open window only and takes no `--window` selector. It skips inherited usage and records of unknown origin. The result identifies the thread and window with `thread_id` and `window_id`. The `turn_id` and `timestamp` refer to the usage record behind `used_tokens`.
+
+| Field | Estimate |
+| --- | --- |
+| `initial_tokens` | First valid `usage.input_tokens` from a `token_usage_record` in this window. |
+| `used_tokens` | Latest valid `usage.total_tokens` from a `token_usage_record` in this window. |
+| `growth_tokens` | `used_tokens - initial_tokens`. This can be negative. |
+| `context_window` | `model_context_window` from the `task_started` event for the turn that reported `used_tokens`. |
+| `used_percent` | `100 × used_tokens / context_window`, rounded to two decimal places. |
+
+Unavailable values are `null`. After a reset, counts start over even if the same turn continues. The result carries `estimated: true` because recorded usage can lag behind live work. Use `get_context_remaining` to check your own remaining budget.
+
+### Cumulative usage
+
 `tokens` reports all recorded token categories for a window, time range, or other record scope. Choose `--by-response` for individual response usage or `--by-summary` for encrypted summary counts. Both `--limit` and `--cursor` require one of these detail modes.
 
 `windows --with-tokens` reports `.items[].token_usage` for each full window. Time and origin filters select windows. Use `tokens` with those filters to count only the matching records.
 
-Both commands sum usage across model responses. A repeated prompt can contribute to the total on every request. To estimate live context growth, subtract a later `get_context_remaining` reading from an earlier one in the same window.
+Both commands sum usage across model responses. A repeated prompt can contribute to the total on every request.
 
 | `totals` field | Recorded count |
 | --- | --- |
@@ -314,6 +332,10 @@ For record queries, a numbered window covers records after the previous boundary
 Use the source segment and line number from the result to cite or revisit a record. A direct `read --segment NAME_OR_ID --lines N:N` can report a record that has metadata but no readable fields. Search operates on extracted text and image references, so image data URLs stay out of the excerpts. Window listings mark inferred window numbers for older boundary records that omit the window number.
 
 ## Record references
+
+JSON `transcript`, `search` (including surrounding records), and `read` (including `--ref` and `--metadata-only`) expose `item_id` when the rollout records one. For `response_item`, `inter_agent_communication`, and `realtime_item`, the ID comes from `payload.id`. The `item_started` and `item_completed` events use `payload.item.id`. Records without an item ID omit the field.
+
+`read --item-id ID` matches the full, case-sensitive ID and can return several records, including records without readable text. Add `--window` or `--turn` to narrow the results. No match returns an empty `items` array. Use `--ref` separately to reopen a specific occurrence or excerpt, including records without an ID.
 
 `search`, `read`, and JSON `transcript` put an opaque `ref` on each item. `inventory` puts one in each group's `example`. Pass a ref to `read --ref REF` with the same rollout source to reopen a record, a selected field, or a transcript message. `read --ref` returns text in `.items[].fields[].text` for all these sources. It locates the rollout segment and physical line, then verifies the byte offset, the raw JSONL record excluding its final line terminator, and the working directory recorded for that position in the rollout. Relative attachment paths on an individually retained parent item stay unresolved when the source working directory is unknown. Use `images --ref REF` or `attachments --ref REF` to list media on that exact record. For a transcript ref, the lookup follows the transcript message's visible attachment projection. A related tool call or attachment on another record requires its own ref or a scoped catalog query.
 

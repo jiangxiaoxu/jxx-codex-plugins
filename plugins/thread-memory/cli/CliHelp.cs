@@ -14,6 +14,7 @@ internal static class CliHelp
               Find topic note IDs  Thread-Memory memory topics
               Read the main note   Thread-Memory memory read --note main
               Read a topic note    Thread-Memory memory read --note ID
+              Estimate usage       Thread-Memory context
               See recent chat      Thread-Memory transcript --last 6
               Find chat text       Thread-Memory transcript "phrase" --role user --last 6
               Search the rollout   Thread-Memory search "phrase" --limit 5
@@ -179,7 +180,7 @@ internal static class CliHelp
     {
         "--thread" or "--rollout" or "--previous" or "--output" or "--salvage" or "--codex-home" => "Source and storage",
         "--since" or "--until" or "--origin" or "--window" or "--segment" or "--turn" or
-            "--type" or "--role" or "--tool" or "--phase" => "Scope and filters",
+            "--type" or "--role" or "--tool" or "--phase" or "--item-id" => "Scope and filters",
         "--lines" when command is not ("tool-input" or "tool-output") => "Scope and filters",
         "--limit" or "--cursor" or "--max-chars" or "--budget-chars" or "--format" or "--last" => "Output and paging",
         _ => "Command options",
@@ -195,6 +196,10 @@ internal static class CliHelp
         "windows" => ("List context windows and their rollout locations.", ["--window current", "--window previous"],
             "Each JSON item has window (number or current) and window_id (UUID or null if unknown).\n" +
             "Time and origin filters select windows. Use tokens to count usage only for matching records."),
+        "context" => ("Estimate context usage in the current window.", ["--thread UUID"],
+            "used_tokens is the latest recorded response total. It can lag live usage. Missing values are null.\n" +
+            "growth_tokens compares it with the first recorded input. used_percent uses the matching turn's context_window.\n" +
+            "For cumulative usage across responses, use tokens."),
         "tokens" => ("Report token usage totals or page through usage details.",
             ["--window current", "--window current --by-response --limit 5"],
             "Totals accumulate usage across responses. Repeated context can count multiple times.\n" +
@@ -213,7 +218,7 @@ internal static class CliHelp
             "Context excerpts from --before or --after are in .context[].fields[].text.\n" +
             "For a pattern starting with '-', put options first and place -- before the pattern."),
         "read" => ("Read rollout records, fields, or text slices.",
-            ["--ref REF", "--ref REF --chars 1200:1600", "--window current --role user --limit 5", "--tool NAME --window current --metadata-only"],
+            ["--item-id ID", "--ref REF", "--ref REF --chars 1200:1600", "--window current --role user --limit 5", "--tool NAME --window current --metadata-only"],
             "By reference: reuse the source. With --ref omit scope, filters, field selectors, --metadata-only, and --cursor.\n" +
             "By scope: choose at most one of --field, --field-index, or --metadata-only.\n" +
             "Text is in .items[].fields[].text. For a slice or field ref, text_truncated describes the selected range.\n" +
@@ -262,6 +267,7 @@ internal static class CliHelp
     private static (string Value, string Explanation) DescribeOption(string command, string option) => option switch
     {
         "--thread" => ("UUID", "Select a thread. Default: CODEX_THREAD_ID."),
+        "--item-id" => ("ID", "Match item_id exactly. Combine with --window or --turn to narrow the scope."),
         "--rollout" => ("PATH", "Use a rollout file. Omit --thread."),
         "--previous" => ("PATH", "Supply a referenced predecessor rollout. Repeat for each file."),
         "--output" => ("NEW_PATH", "Write to a new file and print a JSON receipt."),

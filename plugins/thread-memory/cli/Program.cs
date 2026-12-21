@@ -173,7 +173,7 @@ internal static partial class Program
         "tool-input" or "tool-output" => HistoryTools.Run(options, source),
         "transcript" => HistoryChat.Run(options, source),
         "recover" => HistoryRecovery.Run(options, source),
-        "inspect" or "lineage" or "windows" or "tokens" or "instructions" => HistoryMetadata.Run(options, source),
+        "inspect" or "lineage" or "windows" or "context" or "tokens" or "instructions" => HistoryMetadata.Run(options, source),
         "images" or "attachments" or "export-image" or "export-audio" => HistoryMedia.Run(options, source),
         _ => throw new InvalidOperationException($"Unrouted command: {options.Command}."),
     };

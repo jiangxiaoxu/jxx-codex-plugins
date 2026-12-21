@@ -1,6 +1,6 @@
 ---
 name: thread-memory
-description: Save and restore a thread's checkpoint across context resets using its main note and relevant topic notes. Return to a prior topic or look up messages, instructions, tool calls, and attachments in accessible local thread history.
+description: Save and restore a thread's checkpoint across context resets using its main note and relevant topic notes. Estimate current context usage and growth, return to a prior topic, or look up messages, instructions, tool calls, and attachments in accessible local thread history.
 ---
 
 # Thread Memory
@@ -36,6 +36,8 @@ A successful empty main read means no main note has been saved. Diagnose a faile
 
 ## Save a checkpoint before a context reset
 
+Use `get_context_remaining` to check your live remaining budget. Run `& $cli context` or `& $cli context --thread UUID` to [estimate usage and growth](references/history.md#estimate-current-context-usage) in the selected thread's open window.
+
 Save outstanding changes to `main` and relevant topics. For unfinished work, record the identifiers needed to check progress or resume, such as command session IDs, agent paths, and Board post IDs. If a reset is imminent, save the essential handoff first and record unfinished note compression as a next step.
 
 ## Maintain notes
@@ -58,7 +60,7 @@ Keep what the next window needs to resume. Remove stale and duplicate material, 
 
 ## Look up rollout history
 
-Start with `transcript --last 6` for recent chat, `transcript --window previous --last 6` for the last closed window, or `search "phrase" --limit 5` for rollout records. Expand a hit with `read --ref REF` on the same source.
+Start with `transcript --last 6` for recent chat, `transcript --window previous --last 6` for the last closed window, or `search "phrase" --limit 5` for rollout records. Use `read --item-id ID` for a recorded `item_id` or `read --ref REF` to expand a specific hit on the same source.
 
 See [history queries](references/history.md) for filters, fork ancestry, recorded instructions, tool payloads, attachments, window UUIDs, recovery, and cumulative token usage.
 

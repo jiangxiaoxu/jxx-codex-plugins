@@ -18,6 +18,57 @@ internal sealed class HistoryTokens
     private readonly Dictionary<string, Response> responses = new(StringComparer.Ordinal);
     private readonly List<Summary> summaries = [];
 
+    internal static JsonObject Context(HistorySource source)
+    {
+        var windows = new WindowIds(source.Segments);
+        var capacities = new Dictionary<string, long>(StringComparer.Ordinal);
+        long? initial = null, used = null;
+        string? turn = null, timestamp = null;
+        foreach (var row in source.Rows(scoped: false, includeRevision: false))
+        {
+            if (row.Type == "compacted")
+            {
+                windows.Close(row.Segment, row.Payload);
+                initial = used = null;
+                turn = timestamp = null;
+                // The same turn can continue into the next window.
+                continue;
+            }
+            if (row.Origin != "current")
+                continue;
+            if (row.Type == "event_msg" && row.ItemType is "task_started" or "turn_started"
+                && row.Turn is { Length: > 0 } id && HistoryMetadata.Count(row.Payload.Get("model_context_window")) is long size && size > 0)
+                capacities[id] = size;
+            if (row.Type != "token_usage_record")
+                continue;
+
+            var usage = row.Payload.Get("usage");
+            initial ??= HistoryMetadata.Count(usage.Get("input_tokens"));
+            if (HistoryMetadata.Count(usage.Get("total_tokens")) is long total)
+            {
+                used = total;
+                turn = row.Payload.Text("turn_id") ?? row.Value.Text("turn_id") ?? row.Turn;
+                timestamp = row.Timestamp;
+            }
+        }
+
+        long? capacity = turn is not null && capacities.TryGetValue(turn, out long limit) ? limit : null;
+        return new JsonObject
+        {
+            ["thread_id"] = source.ThreadId,
+            ["window_id"] = windows.Current?.ToString("D"),
+            ["turn_id"] = turn,
+            ["timestamp"] = timestamp,
+            ["estimated"] = true,
+            ["used_tokens"] = used,
+            ["initial_tokens"] = initial,
+            ["growth_tokens"] = used - initial,
+            ["context_window"] = capacity,
+            ["used_percent"] = used.HasValue && capacity.HasValue
+                ? Math.Round(100m * used.Value / capacity.Value, 2, MidpointRounding.AwayFromZero) : (decimal?)null,
+        };
+    }
+
     internal static JsonObject Run(CliOptions args, HistorySource source)
     {
         bool byResponse = args.Has("--by-response");

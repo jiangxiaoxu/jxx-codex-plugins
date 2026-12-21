@@ -14,6 +14,7 @@ internal static class HistoryMetadata
         "inspect" => Inspect(source),
         "lineage" => Lineage(args.Home, source),
         "windows" => Windows(args, source),
+        "context" => HistoryTokens.Context(source),
         "tokens" => HistoryTokens.Run(args, source),
         "instructions" => Instructions(args, source),
         _ => throw new ArgumentException($"Unexpected metadata command: {args.Command}"),
