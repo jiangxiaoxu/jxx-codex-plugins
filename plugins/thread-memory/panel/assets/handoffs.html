@@ -36,6 +36,7 @@
     header, .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     header { margin-bottom: 14px; }
     main > header { column-gap: 16px; }
+    #update { margin-inline-start: auto; }
     dialog > header { justify-content: space-between; }
     h1, h2, h3, p { margin: 0; }
     h1 { font-size: 1.42rem; letter-spacing: -.023em; }
@@ -167,6 +168,8 @@
       position-area: block-end span-inline-start;
       position-try-fallbacks: flip-block;
       inset: auto;
+    }
+    #thread-id, #hook-options {
       margin: 6px 0 0;
       max-width: calc(100vw - 24px);
       padding: 8px 10px;
@@ -176,6 +179,39 @@
       color: var(--ink);
       box-shadow: var(--shadow-lg, 0 8px 22px rgb(0 0 0 / 24%));
     }
+    #show-hook {
+      anchor-name: --hook-anchor;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    #show-hook::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    #show-hook:is([data-state="trusted"], [data-state="approved"])::before {
+      background: var(--color-text-success, light-dark(#17744c, #68ce99));
+    }
+    #show-hook[data-state="review"]::before { background: var(--color-text-warning, light-dark(#a65c00, #edb254)); }
+    #show-hook[data-state="unavailable"]::before { background: var(--danger); }
+    #hook-options {
+      position-anchor: --hook-anchor;
+      width: 376px;
+      inset: anchor(bottom) auto 12px max(12px, calc(anchor(right) - 376px));
+      height: fit-content;
+      max-height: stretch;
+      padding: 14px;
+      overflow-wrap: anywhere;
+    }
+    #hook-options p { margin-top: 6px; }
+    #hook-options .actions { margin-block: 12px; }
+    #approve-hook { background: var(--ink); color: var(--base); }
+    #approve-hook:enabled:hover { background: color-mix(in srgb, var(--ink) 86%, var(--base)); }
+    .hook-preference { display: flex; align-items: baseline; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+    #auto-hook { margin: 0; accent-color: var(--focus-ring); }
     #note-metadata {
       display: flex;
       flex-wrap: wrap;
@@ -287,8 +323,14 @@
       #back-to-threads { display: inline-block; }
       :is(.thread-list button, #back-to-threads) { min-height: 42px; }
       #note-choices button { min-height: 32px; }
-      main > header { margin-bottom: 10px; }
-      main > header button { padding-inline: 8px; }
+      main > header { margin-bottom: 10px; column-gap: 8px; }
+      main > header > .actions { order: 1; flex-basis: 100%; }
+      main > header button { padding-inline: 6px; font-size: 13px; }
+    }
+    @media (max-width: 360px) {
+      main > header > .actions, #show-hook { gap: 4px; }
+      main > header button { padding-inline: 5px; font-size: 12px; }
+      #hook-state { font-size: 11px; }
     }
     @media (min-width: 960px) {
       .workspace {
@@ -304,14 +346,33 @@
 <body>
   <main data-view="directory">
     <header>
-      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.123</span></h1>
+      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.124</span></h1>
       <div class="actions">
         <button id="retry-connection" type="button" hidden>Retry connection</button>
         <button id="refresh" type="button" title="Refresh the directory and selected note" disabled>Refresh</button>
         <button id="manage" type="button" disabled>Manage data</button>
+        <button id="show-hook" type="button" popovertarget="hook-options" disabled>Hook <span id="hook-state" class="meta"></span></button>
+        <section id="hook-options" popover="auto" aria-labelledby="hook-heading">
+          <h2 id="hook-heading">Thread Memory <span id="hook-version"></span> · PostToolUse</h2>
+          <p>After successful tool calls, Thread-Memory.exe runs in the background and reports context usage to the thread.</p>
+          <p id="hook-message" class="status" role="status"></p>
+          <div class="actions">
+            <button id="approve-hook" type="button" hidden disabled></button>
+            <button id="check-hook" type="button" disabled>Check again</button>
+          </div>
+          <div class="hook-preference">
+            <input type="checkbox" id="auto-hook" aria-describedby="hook-source" disabled>
+            <div>
+              <label for="auto-hook">Automatically approve verified updates</label>
+              <p id="hook-source" class="meta">The panel checks now and on startup. After your first manual approval, it can approve this hook if the package matches the local copy from github.com/jiangxiaoxu/jxx-codex-plugins.</p>
+            </div>
+          </div>
+        </section>
       </div>
+      <button id="update" type="button" title="Update the jxx-codex-plugins marketplace and all configured plugins from it" disabled>Update</button>
     </header>
     <p id="status" class="status panel-status" role="status">Connecting to Codex...</p>
+    <p id="update-status" class="status panel-status" role="status"></p>
     <p id="cleanup-page-status" class="status panel-status" role="status"></p>
     <div class="workspace">
       <nav id="directory" class="directory" aria-labelledby="threads-heading">
@@ -459,6 +520,7 @@
     let connected = false;
     let connecting = false;
     let connectionFailed = false;
+    let hookReviewId;
     let busy = false;
     let listLoading = false;
     let listStale = false;
@@ -560,6 +622,71 @@
     function setStatus(message, error = false) {
       byId("status").textContent = message;
       byId("status").classList.toggle("error", error);
+    }
+
+    const hookLabels = {
+      checking: "Checking…", saving: "Saving…", trusted: "Trusted", approved: "Approved",
+      review: "Review", disabled: "Disabled", managed: "Managed", unavailable: "Unavailable",
+    };
+
+    function showHookStatus(status, message) {
+      const button = byId("show-hook");
+      button.disabled = false;
+      button.dataset.state = status;
+      button.title = "PostToolUse hook · " + hookLabels[status];
+      button.setAttribute("aria-label", button.title);
+      byId("hook-state").textContent = hookLabels[status];
+      byId("hook-message").textContent = message;
+      byId("hook-message").classList.toggle("error", status === "unavailable");
+    }
+
+    function setPluginBusy(working) {
+      const auto = byId("auto-hook");
+      const state = byId("show-hook").dataset.state;
+      byId("update").disabled = byId("check-hook").disabled = working;
+      byId("approve-hook").disabled = working || !hookReviewId;
+      auto.disabled = working || auto.indeterminate || (!auto.checked && !["review", "trusted", "approved"].includes(state));
+    }
+
+    async function updateHook(args) {
+      setPluginBusy(true);
+      hookReviewId = null;
+      if (args.action === "check") showHookStatus("checking", "Checking hook approval…");
+      else showHookStatus("saving", "Saving changes…");
+      let result;
+      try {
+        result = await callTool("handoff_hook", args);
+      } catch (error) {
+        result = {status: "unavailable", message: error.message};
+      }
+      const {status, version, review_id, auto_enabled} = result;
+      showHookStatus(status, result.message);
+      byId("hook-version").textContent = version ? "v" + version : "";
+      if (status === "review" && version && review_id) hookReviewId = review_id;
+      const approve = byId("approve-hook");
+      approve.hidden = !hookReviewId;
+      approve.textContent = hookReviewId ? "Approve v" + version : "";
+      const auto = byId("auto-hook");
+      auto.indeterminate = typeof auto_enabled !== "boolean";
+      auto.checked = auto_enabled === true;
+      setPluginBusy(false);
+    }
+
+    async function updateMarketplace() {
+      setPluginBusy(true);
+      const status = byId("update-status");
+      status.classList.remove("error");
+      status.textContent = "Updating the jxx-codex-plugins marketplace…";
+      try {
+        const result = await callTool("handoff_update", {}, 90000);
+        status.textContent = result.message;
+        status.classList.toggle("error", result.status === "unavailable");
+      } catch (error) {
+        status.textContent = "Update status unknown. " + error.message;
+        status.classList.add("error");
+      } finally {
+        setPluginBusy(false);
+      }
     }
 
     function updateControls() {
@@ -1330,6 +1457,12 @@
       }
     }
 
+    byId("check-hook").addEventListener("click", () => updateHook({action: "check"}));
+    byId("approve-hook").addEventListener("click", () => {
+      if (hookReviewId) void updateHook({action: "approve", review_id: hookReviewId});
+    });
+    byId("auto-hook").addEventListener("change", ({target}) => updateHook({action: "set_auto", enabled: target.checked}));
+    byId("update").addEventListener("click", updateMarketplace);
     byId("refresh").addEventListener("click", () => {
       if (byId("refresh").getAttribute("aria-disabled") !== "true") void refresh();
     });
@@ -1416,6 +1549,7 @@
         }
       }).observe(main);
       await loadPage(1);
+      void updateHook({action: "check"});
     }
 
     if (host === window) {

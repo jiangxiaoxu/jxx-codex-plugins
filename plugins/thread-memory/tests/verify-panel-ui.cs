@@ -91,6 +91,7 @@ static async Task VerifyUi(DevTools browser)
         "A single retry should load the thread directory.");
     await browser.Check("fixture.initializations === 2", "Retry should issue one additional MCP initialization.");
     await VerifyFreshNoteStore(browser);
+    await VerifyHook(browser);
 
     await browser.Evaluate("el('archive-status').value = 'active'; el('archive-status').dispatchEvent(new Event('change'))");
     await browser.WaitFor("fixture.lists.at(-1)?.archive_status === 'active' && el('threads').getAttribute('aria-busy') === 'false'",
@@ -136,6 +137,8 @@ static async Task VerifyUi(DevTools browser)
     await VerifyOwnerNotes(browser);
     await VerifySelectionOnRefresh(browser);
     await VerifyInheritance(browser);
+    await browser.Evaluate("controlPanelTimers()");
+    await VerifyMarketplaceUpdate(browser);
     await VerifyCleanup(browser);
 }
 
@@ -161,6 +164,65 @@ static async Task VerifyFreshNoteStore(DevTools browser)
     await browser.Evaluate("fixture.storeMissing = false; el('search').value = ''; el('search').dispatchEvent(new Event('input'))");
     await browser.WaitFor("el('threads').querySelectorAll('button').length === 2 && el('refresh').getAttribute('aria-disabled') === 'false'",
         "Clearing the exact UUID search should restore the test directory.");
+}
+
+static async Task VerifyHook(DevTools browser)
+{
+    async Task Reply(string expected, string result)
+    {
+        await browser.WaitFor("fixture.hooks.length === 1", $"The panel should send one hook request for {expected}.");
+        await browser.Check($"JSON.stringify(fixture.hooks[0].args) === JSON.stringify({expected})",
+            $"Unexpected hook request, expected {expected}.");
+        await browser.Evaluate($"fixture.hooks.shift().finish({result})");
+        await browser.WaitFor("!el('check-hook').disabled", "The hook response should release the controls.");
+    }
+
+    const string check = "{action:'check'}";
+    await browser.Check("""
+        visible('show-hook') && !visible('hook-options') && el('check-hook').disabled &&
+        el('threads').querySelectorAll('button').length === 2 && !visible('status')
+        """, "The directory should remain usable while the single startup hook check is pending.");
+    await Reply(check, "{status:'review', review_id:'current', message:'Review <b>this hook</b>.'}");
+    await browser.Evaluate("el('show-hook').click()");
+    await browser.Check("""
+        el('show-hook').dataset.state === 'review' && visible('approve-hook') && !el('approve-hook').disabled &&
+        el('approve-hook').textContent === 'Approve v1.2.3' && el('hook-heading').textContent.includes('Thread Memory v1.2.3') &&
+        el('hook-heading').textContent.includes('PostToolUse') && el('hook-message').textContent.includes('<b>this hook</b>') &&
+        !el('auto-hook').checked && el('hook-source').textContent.includes('github.com/jiangxiaoxu/jxx-codex-plugins')
+        """, "The review should identify the current package and hook, render text literally and leave auto approval off.");
+    await browser.Evaluate("el('approve-hook').click(); el('approve-hook').click(); el('check-hook').click()");
+    await browser.Check("el('approve-hook').disabled && el('auto-hook').disabled && el('check-hook').disabled && el('update').disabled",
+        "A pending approval must block competing hook changes.");
+    await Reply("{action:'approve',review_id:'current'}", "{status:'approved',message:'Approval saved.'}");
+    await browser.Check("!visible('approve-hook') && !el('auto-hook').checked && el('hook-message').textContent === 'Approval saved.'",
+        "Manual approval must clear the review without enabling automatic approval.");
+    await browser.Evaluate("el('auto-hook').click()");
+    await Reply("{action:'set_auto',enabled:true}", "{status:'trusted',auto_enabled:true}");
+    await browser.Check("el('auto-hook').checked && el('show-hook').dataset.state === 'trusted'", "The saved preference should be shown.");
+    await browser.Evaluate("el('check-hook').click()");
+    await Reply(check, "{status:'managed',auto_enabled:true}");
+    await browser.Check("el('auto-hook').checked && !el('auto-hook').disabled && !visible('approve-hook')",
+        "A policy change must still allow withdrawing a previous opt-in.");
+    await browser.Evaluate("el('auto-hook').click()");
+    await Reply("{action:'set_auto',enabled:false}", "{status:'managed'}");
+    foreach (string state in new[] { "disabled", "managed", "unavailable" })
+    {
+        await browser.Evaluate("el('check-hook').click()");
+        await Reply(check, $"{{status:'{state}',review_id:'stale'}}");
+        await browser.Check("!visible('approve-hook') && el('auto-hook').disabled && !el('auto-hook').checked",
+            $"A {state} hook must not allow approval.");
+    }
+    await browser.Evaluate("el('check-hook').click()");
+    await Reply(check, "{status:'review'}");
+    await browser.Check("!visible('approve-hook')", "A review without a review ID must not offer manual approval.");
+    await browser.Evaluate("el('check-hook').click()");
+    await browser.WaitFor("fixture.hooks.length === 1", "The panel should retry the check.");
+    await browser.Evaluate("fixture.hooks.shift().fail('hook_error', 'Service offline.')");
+    await browser.WaitFor("""
+        el('hook-message').textContent === 'Service offline.' && el('auto-hook').disabled &&
+        !el('check-hook').disabled && !visible('status') && !el('search').disabled
+        """, "A hook service error should allow a retry and stay separate from the directory status.");
+    await browser.Evaluate("el('show-hook').click()");
 }
 
 static async Task VerifyNoteMetadata(DevTools browser)
@@ -331,11 +393,27 @@ static async Task VerifyNavigationLayout(DevTools browser)
           const title = doc.querySelector('h1').getBoundingClientRect();
           const refresh = el('refresh').getBoundingClientRect();
           const manage = el('manage').getBoundingClientRect();
+          const hook = el('show-hook').getBoundingClientRect();
+          const update = el('update').getBoundingClientRect();
           return frame.contentWindow.innerWidth <= 320 && visible('refresh') && visible('manage') &&
+            visible('update') && title.right <= update.left && update.right <= doc.documentElement.clientWidth &&
+            title.top < update.bottom && update.top < title.bottom &&
             Math.abs(refresh.left - title.left) < 16 && title.bottom <= refresh.top &&
-            refresh.right <= manage.left && manage.right <= doc.documentElement.clientWidth;
+            refresh.right <= manage.left && manage.right <= hook.left && hook.top < manage.bottom &&
+            hook.right <= doc.documentElement.clientWidth;
         })()
         """, "A narrow panel should keep Refresh and Manage data visible below the title, in that order.");
+    await browser.Evaluate("el('show-hook').click()");
+    await browser.Check("""
+        (() => {
+          const rect = el('hook-options').getBoundingClientRect();
+          const button = el('show-hook').getBoundingClientRect();
+          return visible('hook-options') && rect.left >= 0 && rect.right <= frame.contentDocument.documentElement.clientWidth &&
+            rect.top >= button.bottom && rect.bottom <= frame.contentWindow.innerHeight &&
+            el('hook-options').scrollWidth === el('hook-options').clientWidth;
+        })()
+        """, "The hook popover should fit inside a 320px panel without horizontal scrolling.");
+    await browser.Evaluate("el('show-hook').click()");
 
     await browser.Command("Emulation.setDeviceMetricsOverride", new { width = 1440, height = 860, deviceScaleFactor = 1, mobile = false });
     await browser.Evaluate("el('threads').querySelector('button').click()");
@@ -644,9 +722,34 @@ static async Task VerifyInheritance(DevTools browser)
         """, "A successful refresh should reload the retained page and clear the storage warnings.");
 }
 
+static async Task VerifyMarketplaceUpdate(DevTools browser)
+{
+    await browser.Check("""
+        el('update').title.includes('jxx-codex-plugins') && el('update').title.includes('all configured plugins') &&
+        !fixture.updates.length
+        """, "Update should disclose its scope and require an explicit click.");
+    await browser.Evaluate("fixture.version = el('plugin-version').textContent; el('update').click(); el('update').click()");
+    await browser.WaitFor("fixture.updates.length === 1 && JSON.stringify(fixture.updates[0].args) === '{}'",
+        "One click should send a single update request without an arbitrary marketplace name.");
+    await browser.Evaluate("advancePanelTimers(89000)");
+    await browser.Check("""
+        visible('update-status') && el('update').disabled && el('check-hook').disabled && el('approve-hook').disabled &&
+        !el('search').disabled && !el('refresh').disabled
+        """, "A long marketplace request should keep the directory usable and prevent duplicate updates.");
+    await browser.Evaluate("fixture.updates[0].finish({status:'updated',message:'Reopen <panel>.'})");
+    await browser.WaitFor("!el('update').disabled && el('update-status').textContent === 'Reopen <panel>.'",
+        "The update result should be displayed as plain text.");
+    await browser.Check("!fixture.hooks.length && el('plugin-version').textContent === fixture.version",
+        "An update must not trigger approval or change the current panel's version badge.");
+    await browser.Evaluate("el('update').click()");
+    await browser.WaitFor("fixture.updates.length === 2", "The marketplace should allow another update.");
+    await browser.Evaluate("advancePanelTimers(90000)");
+    await browser.WaitFor("!el('update').disabled && el('update-status').textContent.includes('unknown')",
+        "An update timeout should report an unknown result at 90 seconds.");
+}
+
 static async Task VerifyCleanup(DevTools browser)
 {
-    await browser.Evaluate("controlPanelTimers()");
     await browser.Evaluate("el('manage').click(); el('check-cleanup').click()");
     await browser.WaitFor("fixture.previews.length === 1", "The first cleanup preview should reach the host.");
     await browser.Evaluate("advancePanelTimers(24000); el('close-manager').click(); el('manage').click(); el('check-cleanup').click()");
@@ -864,7 +967,7 @@ static class HostFixture
           noteUpdatedAt:new Date(Date.now() - 25 * 3600000).toISOString(),
           mainWrittenAt:new Date(Date.now() - 2 * 3600000).toISOString(),
           mainReadAt:new Date(Date.now() - 3600000).toISOString(),
-          initializations:0, lists:[], previews:[], inheritance:'available', extraChildren:0,
+          initializations:0, lists:[], previews:[], hooks:[], updates:[], inheritance:'available', extraChildren:0,
           topics:new Map([
             [firstId, new Map([
               [runtimeId, {description:'ComfyUI VRAM release', body:'Runtime note text'}],
@@ -995,6 +1098,12 @@ static class HostFixture
                 } else tool({items});
                 break;
               }
+              case 'handoff_hook':
+                fixture.hooks.push({args, finish:result => tool({version:'1.2.3',auto_enabled:false,message:'Checked.',...result}), fail:toolError});
+                break;
+              case 'handoff_update':
+                fixture.updates.push({args, finish:tool});
+                break;
               case 'handoff_cleanup':
                 if (args.thread_ids) fixture.deletion = {ids:args.thread_ids, finish:tool};
                 else fixture.previews.push(tool);

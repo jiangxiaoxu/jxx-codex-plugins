@@ -224,7 +224,7 @@ internal static class SessionFiles
         return null;
     }
 
-    private static TomlTable ReadConfig(string home)
+    internal static TomlTable ReadConfig(string home)
     {
         var config = Utf8.GetString(File.ReadAllBytes(Path.Combine(home, "config.toml")));
         if (config.StartsWith('\uFEFF'))
