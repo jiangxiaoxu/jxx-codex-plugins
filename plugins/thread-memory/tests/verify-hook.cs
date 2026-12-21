@@ -37,12 +37,12 @@ try
     string path = Rollout(session, window);
     string request = Request(path);
     await Silent(request, "a window without usage");
-    Usage(path, 3, 75_000, 90_000);
+    Usage(path, 3, 80_000, 90_000);
     await Silent(request, "the first observation");
     Usage(path, 4, 99_000, 100_000);
-    Age(session, window, 75_000, seconds: 150);
-    await Silent(request, "25,000 tokens before three minutes");
-    Age(session, window, 75_000);
+    Age(session, window, 80_000, seconds: 150);
+    await Silent(request, "20,000 tokens before three minutes");
+    Age(session, window, 80_000);
     await VerifyInvalidInputs(path);
 
     // A notification must be claimed once, even when several tools finish together.
@@ -50,11 +50,11 @@ try
     var messages = responses.Where(response => response.Length > 0).ToArray();
     Require(messages.Length == 1, $"Expected one concurrent notification. Got {messages.Length}.");
     VerifyUsage(messages[0], "100,000", "25.0", "300,000");
-    Usage(path, 5, 124_000, 125_000);
+    Usage(path, 5, 119_000, 120_000);
     await Silent(request, "another qualifying growth during the cooldown");
     Age(session, window, 100_000);
-    Usage(path, 6, 124_000, 124_999);
-    await Silent(request, "24,999 tokens since the last report");
+    Usage(path, 6, 119_000, 119_999);
+    await Silent(request, "19,999 tokens since the last report");
     Usage(path, 7, 129_000, 130_000);
     VerifyUsage(await Invoke(request), "130,000", "32.5", "270,000");
 
@@ -62,9 +62,9 @@ try
     string child = Guid.NewGuid().ToString();
     string childPath = Rollout(child, window);
     string childRequest = Request(childPath, child);
-    Usage(childPath, 3, 175_000, 200_000);
-    await Silent(childRequest, "the child's first observation despite 25,000 tokens of growth");
-    Age(child, window, 175_000);
+    Usage(childPath, 3, 180_000, 200_000);
+    await Silent(childRequest, "the child's first observation despite 20,000 tokens of growth");
+    Age(child, window, 180_000);
     VerifyUsage(await Invoke(childRequest, registeredCommand), "200,000", "50.0", "200,000");
     Age(session, window, 130_000);
 
@@ -74,9 +74,9 @@ try
         window_number = 1, previous_window_id = window, window_id = next, replacement_history = Array.Empty<object>(),
     }), utf8);
     await Silent(request, "an empty window after compaction");
-    Usage(path, 9, 215_000, 240_000);
+    Usage(path, 9, 220_000, 240_000);
     await Silent(request, "a new window in the same turn");
-    Age(session, next, 215_000);
+    Age(session, next, 220_000);
     VerifyUsage(await Invoke(request), "240,000", "60.0", "160,000");
 
     // A late background completion must respect the panel's cleared-thread marker.
@@ -134,7 +134,7 @@ async Task VerifyInvalidInputs(string path)
     {
         string id = Guid.NewGuid().ToString();
         string partial = Rollout(id, missingWindow ? null : window, capacity: missingWindow ? 400_000 : null);
-        Usage(partial, 3, 25_000, 50_000);
+        Usage(partial, 3, 30_000, 50_000);
         await Silent(Request(partial, id), missingWindow ? "no window UUID" : "no turn capacity");
     }
     using var database = OpenUsage();
