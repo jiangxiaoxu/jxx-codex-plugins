@@ -862,6 +862,30 @@ async Task IncrementalIndex()
     command.Parameters["$owner"].Value = owner;
     Require(Number(Hits) == 4, "Expected the full file, pinned prefix, and resumed file to have separate indexes.");
     ExpectLines(await Query("", [.. read, "--rollout", prior]), 3, 5);
+
+    // A fork can reuse its parent's window boundary without inheriting counters or turn capacity.
+    string parent = Guid.NewGuid().ToString(), fork = Guid.NewGuid().ToString(), window = Guid.NewGuid().ToString();
+    string shared = Record(1, "session_meta", new JsonObject { ["id"] = parent }) +
+        Record(2, "event_msg", new JsonObject { ["type"] = "task_started", ["turn_id"] = "a", ["model_context_window"] = 5000 }) +
+        Record(3, "compacted", new JsonObject { ["window_number"] = 1, ["window_id"] = window }) + Usage(4, 700);
+    File.WriteAllText(RolloutPath(sessions, parent), shared + Checkpoint(5, 2), utf8);
+    File.WriteAllText(RolloutPath(sessions, fork), Record(5, "session_meta", new JsonObject
+    {
+        ["id"] = fork, ["forked_from_id"] = parent, ["history_base"] = new JsonObject
+        {
+            ["thread_id"] = parent, ["end_ordinal_exclusive"] = 5, ["end_byte_offset"] = utf8.GetByteCount(shared)
+        },
+    }) + Usage(6, 50), utf8);
+    var estimate = await Query(fork, ["context"]);
+    Require(estimate.GetProperty("window_id").GetString() == window &&
+        estimate.GetProperty("growth_tokens").GetInt64() == 5 &&
+        estimate.GetProperty("context_window").ValueKind == JsonValueKind.Null &&
+        JsonElement.DeepEquals(estimate, await Query(fork, ["context", "--salvage"])),
+        "Indexed fork usage must match streaming without borrowing the parent's turn.");
+    command.Parameters["$owner"].Value = parent;
+    Require(Number(Used) == 700, "The pinned prefix must be indexed as its owner.");
+    command.Parameters["$owner"].Value = fork;
+    Require(Number(Used) == 50, "The fork must index its own usage separately.");
 }
 
 async Task ForkHistory()

@@ -22,6 +22,9 @@ internal static partial class Program
 
     public static int Main(string[] args)
     {
+        if (args is ["hook", "post-tool-use"])
+            return UsageHook.Run();
+
         bool plainMemory = args is ["memory", ..];
         try
         {

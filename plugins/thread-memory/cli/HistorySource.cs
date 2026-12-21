@@ -614,7 +614,8 @@ internal sealed class HistorySource
 
         // Window filters across segments need the full timeline. For plain ID lookups
         // each segment can restrict the search to its own indexed candidates.
-        if (scope is { Window: null } && observe is null && options.Has("--item-id") && CanIndexSegments)
+        if (scope is { Window: null } && observe is null && options.Has("--item-id") && CanIndexSegments
+            && Segments.All(s => s.Header.Text("id") == ThreadId))
         {
             foreach (var segment in Segments)
             {
@@ -753,19 +754,25 @@ internal sealed class HistorySource
         if (!CanIndexSegments)
             return null;
 
-        var indexes = new List<HistoryIndex>();
+        var indexes = new List<(HistoryIndex Index, bool Owned)>();
         try
         {
             var combined = new ContextUsage(new WindowIds(Segments).Current);
             foreach (var segment in Segments)
             {
-                var index = OpenSegmentIndex(segment, build: true);
+                // A pinned prefix can be shared across forks. Index it as its owner, then
+                // take only window boundaries from ancestors, just as ContextUsage.Add does.
+                bool owned = segment.Header.Text("id") == ThreadId;
+                var owner = owned ? this : new HistorySource(options, [segment], new JsonArray(), allowIndex);
+                var index = owner.OpenSegmentIndex(segment, build: true);
                 if (index is null)
                     return null;
-                indexes.Add(index);
+                indexes.Add((index, owned));
                 var part = index.Context;
                 if (index.Checkpoints().Any())
                     combined = new ContextUsage(part.WindowId);
+                if (!owned)
+                    continue;
                 combined.Initial ??= part.Initial;
                 if (part.Used.HasValue)
                 {
@@ -775,9 +782,9 @@ internal sealed class HistorySource
                 }
             }
             // A task_started event can be in an earlier segment than its usage.
-            foreach (var index in indexes)
+            foreach (var (index, owned) in indexes)
             {
-                if (combined.Turn is { } turn && index.Capacity(turn) is long limit)
+                if (owned && combined.Turn is { } turn && index.Capacity(turn) is long limit)
                     combined.Capacities[turn] = limit;
                 index.Verify();
             }
@@ -785,14 +792,13 @@ internal sealed class HistorySource
         }
         finally
         {
-            foreach (var index in indexes)
+            foreach (var (index, _) in indexes)
                 index.Dispose();
         }
     }
 
     private bool CanIndexSegments => allowIndex && !salvage && Segments.Count > 1 &&
-        Segments.All(s => s.Header.Text("id") == ThreadId && !IsLegacyCopiedFork(s)
-            && s.Path.EndsWith(".jsonl", StringComparison.Ordinal));
+        Segments.All(s => !IsLegacyCopiedFork(s) && s.Path.EndsWith(".jsonl", StringComparison.Ordinal));
 
     // Legacy ownership is discovered while scanning and is not stored in the index.
     private HistoryIndex? OpenIndex(bool build, long? throughLine = null) =>
