@@ -63,6 +63,8 @@ Both `memory topics` and `memory overview` send directory warnings to stderr. Th
 
 ### Maintaining notes
 
+The Skill asks agents to omit redundant opening titles such as `# Topic release` when writing a topic. Keep the `description` header and meaningful section headings. The CLI preserves the submitted Markdown, so existing titles remain until an agent edits the note.
+
 Thread notes persist across context resets and rollback. After a rollback, check saved decisions against the current conversation. Each `memory write --note ID` replaces one whole note with UTF-8 Markdown from stdin. Use `--note main` for the main note, which takes ordinary Markdown. The main-note CLI checks the revision it loaded during that write. Separate reads and writes by multiple editors can overwrite intervening edits. See the Skill's [note maintenance rules](../plugins/thread-memory/skills/thread-memory/SKILL.md#maintain-notes) and the [notes reference](../plugins/thread-memory/skills/thread-memory/references/notes.md#maintain-topic-notes) for command examples.
 
 A successful `memory write` returns a one-line stdout receipt with the note ID and stored size in KiB to two decimal places. A local main write can also report unavailable fork inheritance in its receipt. Successful reads and writes exit `0`. A note above 20 KiB triggers `note_size` on stderr. For notes you are maintaining, condense and save when warned. Finish that compaction before continuing the task if the warning is urgent (above 26 KiB). Topic writes also warn on stderr about descriptions over 120 Unicode characters and save them in full.
