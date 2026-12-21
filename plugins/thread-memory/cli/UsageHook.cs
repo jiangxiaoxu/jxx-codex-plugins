@@ -7,8 +7,8 @@ namespace ThreadMemoryCli;
 
 internal static class UsageHook
 {
-    private const int IntervalSeconds = 60;
-    private const int GrowthTokens = 20_000;
+    private const int IntervalSeconds = 90;
+    private const int GrowthTokens = 25_000;
 
     internal static int Run()
     {
