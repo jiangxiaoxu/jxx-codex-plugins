@@ -39,6 +39,8 @@ Preserve open requests in `main` and distinguish verified progress from assumpti
 
 Update matching topics in place. [Create a topic](references/notes.md#maintain-topic-notes) for durable details about a distinct recurring subject. Choose an ID absent from a successful directory listing and reserve `main`. Keep each `description` to one short line saying when to read it. Shorten descriptions flagged by `topic_description` in topics you maintain.
 
+Start the body with useful content. When creating or updating a topic, omit any opening title that merely repeats the topic ID, name, or description. Keep headings that organize the content.
+
 [Merge, split, rename, or archive topics](references/notes.md#merge-rename-or-archive-a-topic) as their uses change. Archive only when authorized and no open work or unique reusable details would be lost.
 
 `memory write --note ID` replaces the whole note with Markdown from stdin, including a topic's header. Read the full note before replacing it. Preserve paused work and reuse the ID and any `--thread` or `--codex-home` selectors. Remove details moved to topics from `main` only after the topic writes succeed. See [write examples](references/notes.md#maintain-topic-notes).

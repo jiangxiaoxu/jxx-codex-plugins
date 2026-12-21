@@ -21,7 +21,7 @@ Use `memory overview` for the topic directory and main note. If you know the IDs
 & $cli memory read @target --note release --note packaging
 ```
 
-One `--note` returns the saved Markdown unchanged. Multiple selectors return a labeled section for each successful read in request order. You can include `--note main`. For edits, read a single note so that the output contains only its saved text.
+One `--note` returns the saved Markdown unchanged, including a topic's header. Use this form for edits. Multiple selectors return a labeled section for each successful read in request order. An unsaved `--note main` succeeds with empty content. A missing topic fails with `note_not_found`.
 
 If part of an overview or a batch read fails, the CLI keeps the available results on stdout, reports failures on stderr, and exits `1`. Check the errors before treating an absent note as empty.
 
@@ -65,10 +65,9 @@ description: "Read when starting a ComfyUI run or diagnosing misplaced output fi
 Keep ordinary output in the root folder. Record any change to this rule here.
 '@
 ,([Text.Encoding]::UTF8.GetBytes($topic)) | & $cli memory write @target --note $newId
-& $cli memory read @target --note $newId
 ```
 
-A successful write returns a receipt on stdout with the note ID and stored size in KiB. Reading one topic returns the complete stored Markdown on stdout, including the topic header. Reading an unsaved main note alone succeeds with empty stdout. A missing topic fails with `note_not_found`.
+For routine writes, check the receipt on stdout for the note ID and stored size in KiB. Read back the full note only when its contents need verification.
 
 Successful reads and writes exit `0`. A note above 20 KiB of UTF-8 Markdown triggers `note_size` on stderr. For notes you are maintaining, condense and save when warned. Finish that compaction before continuing the task if the warning is urgent (above 26 KiB). `memory topics` and successful topic writes also report the topic ID on stderr when its decoded description exceeds 120 Unicode code points. Writes still save the full description. With no warnings, `memory topics` leaves stderr empty. Keep the streams separate when capturing stdout. In PowerShell, `2>&1` merges them.
 
@@ -99,7 +98,7 @@ $bodyLines = @($topicLines | Select-Object -Skip 3)
 $bodyLines
 ```
 
-In the same shell, write the complete note with the same selectors. Preserve its header and update `description` if the situations that call for the note change.
+Review `$bodyLines` before saving. Remove a redundant title such as `# Topic release` from a `release` note. Keep useful headings such as `## Rollback steps`. Preserve the header and update `description` if the situations that call for the note change. Write the complete note with the same selectors.
 
 ```powershell
 $updatedBody = $bodyLines + @('', 'Check whether existing presets need the new output prefix.')
