@@ -306,7 +306,7 @@ After a matching tool succeeds, Codex runs the [PostToolUse hook](../plugins/thr
 <context_window_usage>Estimated usage: 325,000 / 828,400 tokens (39.2% used).</context_window_usage>
 ```
 
-The first valid observation for each `thread_id` and `window_id` pair is silent. It starts the clock and uses the window's `initial_tokens` as the growth baseline. A later tool call triggers a report only when at least one minute has elapsed and `used_tokens` has grown by at least 20,000. Each report resets both baselines to the current time and `used_tokens`. The hook stores them in the optional `usage_snapshots` table in `$CODEX_HOME/state/plugins/thread-memory/handoff.sqlite3`. The panel removes these rows during deleted-thread cleanup.
+The first valid observation for each `thread_id` and `window_id` pair is silent. It starts the clock and uses the window's `initial_tokens` as the growth baseline. A later tool call triggers a report only when at least 90 seconds have elapsed and `used_tokens` has grown by at least 25,000. Each report resets both baselines to the current time and `used_tokens`. The hook stores them in the optional `usage_snapshots` table in `$CODEX_HOME/state/plugins/thread-memory/handoff.sqlite3`. The panel removes these rows during deleted-thread cleanup.
 
 The internal command `Thread-Memory.exe hook post-tool-use` reads JSON from stdin and uses the same estimate as `context`. It checks the rollout at `transcript_path` against `session_id` and any supplied `agent_id`, and matches `turn_id` to the latest usage record. Invalid input, missing usage or capacity, and calls below either threshold all produce empty stdout and exit code `0`.
 
