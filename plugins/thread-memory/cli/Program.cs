@@ -189,7 +189,7 @@ internal static partial class Program
             case "delete":
                 string topicId = options.MemoryDeleteId!;
                 if (!TopicNotes.Delete(store, home, threadId, topicId, readHeader: ReadNoteHeader))
-                    throw MissingTopic(topicId);
+                    return ReportMissingTopics([topicId], options);
                 return WriteStdout(output => output.Write(Utf8.GetBytes($"Deleted topic note: {topicId}.\n")));
             case "write" when options.One("--note") == "main":
                 break;
@@ -239,8 +239,7 @@ internal static partial class Program
             }
             if (entries is not null)
             {
-                output.Write("## Topic notes\n"u8);
-                output.Write(entries.Count == 0 ? "No topic notes.\n"u8 : "\n"u8);
+                output.Write(entries.Count == 0 ? "No topic notes.\n"u8 : "## Topic notes\n\n"u8);
                 foreach (var entry in entries)
                     output.Write(Utf8.GetBytes($"- `{entry.Id}` — {entry.Description}\n"));
                 output.Flush();
@@ -250,6 +249,7 @@ internal static partial class Program
         }
 
         bool wroteNote = false;
+        List<string> missing = [];
         foreach (string noteId in notes)
         {
             TopicNotes.TopicNote? topic = null;
@@ -260,8 +260,12 @@ internal static partial class Program
                     markdown = ThreadMemory.ReadForCli(store, home, threadId, ReadNoteHeader)?.Summary ?? "";
                 else
                 {
-                    topic = TopicNotes.Read(store, home, threadId, noteId, readHeader: ReadNoteHeader)
-                        ?? throw MissingTopic(noteId, options.Has("--parent"));
+                    topic = TopicNotes.Read(store, home, threadId, noteId, readHeader: ReadNoteHeader);
+                    if (topic is null)
+                    {
+                        missing.Add(noteId);
+                        continue;
+                    }
                     markdown = topic.Markdown;
                 }
             }
@@ -293,11 +297,17 @@ internal static partial class Program
                     TopicReads.Record(store, threadId, topic);
             }
         }
-        return status;
+        return missing.Count == 0 ? status : ReportMissingTopics(missing, options);
     }
 
-    private static CliInputException MissingTopic(string id, bool parent = false) =>
-        new($"No topic note with ID '{id}'. Run memory topics{(parent ? " --parent" : "")} to list topic IDs.", "note_not_found");
+    private static int ReportMissingTopics(IEnumerable<string> missing, CliOptions options)
+    {
+        string ids = string.Join("', '", missing.Distinct(StringComparer.Ordinal));
+        string selector = options.Has("--parent") ? " --parent"
+            : options.Has("--thread") ? $" --thread {options.Thread}" : "";
+        string home = options.Has("--codex-home") ? " with the same --codex-home" : "";
+        return WriteError(true, "note_not_found", $"Missing '{ids}'. Run memory topics{selector}{home}.", 1);
+    }
 
     private static int WriteNoteReceipt(string noteId, string action, string markdown,
         string? inheritance = null, int descriptionLength = 0)
@@ -463,7 +473,9 @@ internal static partial class Program
         long? line = null, string? hint = null)
     {
         message = MediaText.OmitDataUrls(message);
-        message = message.Length <= 400 ? message : message[..400] + "…";
+        // A batch of validated topic IDs must remain complete, including the lookup hint.
+        if (message.Length > 400 && code != "note_not_found")
+            message = message[..400] + "…";
         hint = hint is not null ? MediaText.OmitDataUrls(hint)
             : status == 2 ? "Run Thread-Memory COMMAND --help for valid options." : null;
         using var output = Console.OpenStandardError();

@@ -141,7 +141,7 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         File.WriteAllBytes(fallbackPath + ".zst", compressor.Wrap(File.ReadAllBytes(fallbackPath)).ToArray());
     File.Delete(fallbackPath);
     WriteRollout(home, active);
-    string summary = """
+    string markdown = """
         # Goal 🎯
         ## Current progress
 
@@ -163,7 +163,7 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         <https://example.invalid/autolink>
         ![Remote image](https://example.invalid/tracker.png)
         """.ReplaceLineEndings("\n");
-    await SaveNote(cli, home, active, summary);
+    await SaveNote(cli, home, active, markdown);
     string activeUpdatedAt = NoteUpdatedAt(home, active);
     WriteRollout(home, spawned);
     await SaveNote(cli, home, spawned, "Shown under its main thread");
@@ -187,7 +187,8 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         && firstItem.GetProperty("thread_updated_at").GetString() == "2027-01-04T00:00:00.123Z",
         "The panel must search titles and order matches by Codex activity when requested.");
     Check(byThread.GetProperty("items")[1].GetProperty("preview").GetString() == "Preview [data URL omitted] ended"
-        && !byThread.GetProperty("items").EnumerateArray().Any(item => item.TryGetProperty("summary", out _)),
+        && !byThread.GetProperty("items").EnumerateArray().Any(item => item.TryGetProperty("summary", out _)
+            || item.TryGetProperty("markdown", out _) || item.TryGetProperty("body", out _) || item.TryGetProperty("summary_html", out _)),
         "The directory must omit Base64 previews and saved note bodies.");
     var archivedOnly = await mcp.Tool("handoff_list", new { query = "Needle", archive_status = "archived" });
     var activeOnly = await mcp.Tool("handoff_list", new { archive_status = "active", limit = 2, page = int.MaxValue });
@@ -205,7 +206,8 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         "Refreshing the same page number must use the current note order.");
 
     var read = await mcp.Tool("handoff_read", new { thread_id = active });
-    Check(read.GetProperty("thread_id").GetString() == active && read.GetProperty("summary").GetString() == summary
+    Check(!read.TryGetProperty("summary", out _), "Main note reads must omit the duplicate summary field.");
+    Check(read.GetProperty("thread_id").GetString() == active && read.GetProperty("markdown").GetString() == markdown
         && read.GetProperty("updated_at").GetString() == activeUpdatedAt,
         "The panel did not read the current CLI note and timestamp verbatim.");
     Check(read.TryGetProperty("summary_html", out var rendered) && rendered.ValueKind == JsonValueKind.String,
@@ -235,7 +237,7 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
     await SaveNote(cli, home, active, deeplyNested);
     var fallbackRead = await mcp.Tool("handoff_read", new { thread_id = active });
     string? fallbackHtml = fallbackRead.GetProperty("summary_html").GetString();
-    Check(fallbackRead.GetProperty("summary").GetString() == deeplyNested
+    Check(fallbackRead.GetProperty("markdown").GetString() == deeplyNested
         && fallbackHtml is not null
         && Regex.Match(fallbackHtml, @"\A<pre>([^<]+)</pre>\s*\z") is { Success: true } plainText
         && WebUtility.HtmlDecode(plainText.Groups[1].Value) == deeplyNested,
@@ -403,6 +405,7 @@ static async Task VerifyTopicNotes(string home, string panel, string cli)
     await RunCli(cli, home, thread, null, "memory", "topics");
     await RunCli(cli, home, other, null, "memory", "read", "--note", firstId, "--thread", thread);
     var read = await mcp.Tool("handoff_read", new { thread_id = thread, note_id = firstId });
+    Check(!read.TryGetProperty("summary", out _), "Topic reads must omit the duplicate summary field.");
     string? raw = read.GetProperty("markdown").GetString();
     string html = read.GetProperty("summary_html").GetString()!;
     Check(read.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
@@ -616,7 +619,7 @@ static async Task VerifyChildDirectory(string home, string panel, string cli)
         && group.GetProperty("archived").GetBoolean(),
         "An archived main with only child notes must show the count and newest descendant note time.");
     var childOnlyMainNote = await mcp.Tool("handoff_read", new { thread_id = childOnly });
-    Check(childOnlyMainNote.GetProperty("summary").ValueKind == JsonValueKind.Null,
+    Check(childOnlyMainNote.GetProperty("markdown").ValueKind == JsonValueKind.Null,
         "A main thread with only child notes must have an empty main note.");
     var own = groups.GetProperty("items")[2];
     Check(own.GetProperty("child_note_count").GetInt32() == 0,
@@ -641,7 +644,7 @@ static async Task VerifyChildDirectory(string home, string panel, string cli)
     var noChildren = await mcp.Tool("handoff_children", new { thread_id = main });
     Check(!ThreadIds(noChildren).Any(), "Ordinary forks and attached sessions are outside the spawned child directory.");
     var read = await mcp.Tool("handoff_read", new { thread_id = nested });
-    Check(read.GetProperty("summary").GetString() == "Nested note" && read.GetProperty("note_available").GetBoolean(),
+    Check(read.GetProperty("markdown").GetString() == "Nested note" && read.GetProperty("note_available").GetBoolean(),
         "The standard note reader must open a nested note.");
     await mcp.Finish();
 }
@@ -720,8 +723,8 @@ static async Task VerifyForkDirectory(string home, string panel, string cli)
         var afterCutoff = await mcp.Tool("handoff_read", new { thread_id = forkLate, from_fork = secondFork });
         Check(ThreadIds(lockedAncestor).SequenceEqual([own, forkEarly])
             && lockedAncestor.GetProperty("inheritance_status").GetString() == "partial"
-            && directSnapshot.GetProperty("summary").GetString() == "First fork note before the second fork"
-            && afterCutoff.GetProperty("summary").ValueKind == JsonValueKind.Null,
+            && directSnapshot.GetProperty("markdown").GetString() == "First fork note before the second fork"
+            && afterCutoff.GetProperty("markdown").ValueKind == JsonValueKind.Null,
             "An inaccessible grandparent must keep verified history and known absences for the direct parent.");
         await CheckAncestryError(originalEarly);
     }
@@ -742,11 +745,11 @@ static async Task VerifyForkDirectory(string home, string panel, string cli)
     var unavailable = await mcp.Tool("handoff_read", new { thread_id = originalLate, from_fork = secondFork });
     var current = await mcp.Tool("handoff_read", new { thread_id = originalEarly });
     var cleared = await mcp.Tool("handoff_read", new { thread_id = forkEarly });
-    Check(originalSnapshot.GetProperty("summary").GetString() == "Original note before first fork"
-        && forkSnapshot.GetProperty("summary").GetString() == "First fork note before the second fork"
-        && unavailable.GetProperty("summary").ValueKind == JsonValueKind.Null
-        && cleared.GetProperty("summary").ValueKind == JsonValueKind.Null
-        && current.GetProperty("summary").GetString() == "Post-fork change belongs to original",
+    Check(originalSnapshot.GetProperty("markdown").GetString() == "Original note before first fork"
+        && forkSnapshot.GetProperty("markdown").GetString() == "First fork note before the second fork"
+        && unavailable.GetProperty("markdown").ValueKind == JsonValueKind.Null
+        && cleared.GetProperty("markdown").ValueKind == JsonValueKind.Null
+        && current.GetProperty("markdown").GetString() == "Post-fork change belongs to original",
         "Inherited note reads must use the same ancestry cutoffs as the directory without altering current notes.");
 
     var unforked = await mcp.Tool("handoff_children", new { thread_id = original, include_inherited = true });
@@ -864,7 +867,7 @@ static async Task VerifySubagentTopicOwners(string home, string panel, string cl
     Check((await ReadTopic(root, shared)).GetProperty("body").GetString() == "Root body"
         && (await ReadTopic(child, shared)).GetProperty("body").GetString() == "Current subagent body"
         && (await ReadTopic(mixed, shared)).GetProperty("body").GetString() == "Mixed owner body"
-        && (await mcp.Tool("handoff_read", new { thread_id = mixed })).GetProperty("summary").GetString() == "Mixed owner main note"
+        && (await mcp.Tool("handoff_read", new { thread_id = mixed })).GetProperty("markdown").GetString() == "Mixed owner main note"
         && (await Topics(root)).GetArrayLength() == 1 && (await Topics(child)).GetArrayLength() == 2,
         "Identical topic IDs must identify distinct notes under each verified thread.");
 
@@ -979,7 +982,7 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     await SaveNote(cli, home, archived, "Keep archived notes");
     await RunCli(cli, home, parent, null, "memory", "read", "--note", "main", "--thread", archived);
     JsonElement archivePreview = await mcp.Tool("handoff_read", new { thread_id = archived });
-    Check(archivePreview.GetProperty("summary").GetString() == "Keep archived notes"
+    Check(archivePreview.GetProperty("markdown").GetString() == "Keep archived notes"
         && archivePreview.GetProperty("last_read_at").ValueKind == JsonValueKind.Null,
         "Cross-thread reads and panel previews must leave the current note's self-read timestamp unset.");
     foreach (string id in new[] { parent, deletedChild, archived })
@@ -1021,7 +1024,7 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     foreach (string id in new[] { parent, deletedChild })
     {
         var note = await mcp.Tool("handoff_read", new { thread_id = id });
-        Check(note.GetProperty("summary").ValueKind == JsonValueKind.Null && !note.GetProperty("note_available").GetBoolean()
+        Check(note.GetProperty("markdown").ValueKind == JsonValueKind.Null && !note.GetProperty("note_available").GetBoolean()
             && MemoryScalar(home, """
                 SELECT (SELECT COUNT(*) FROM memory_revisions WHERE thread_id = $id)
                     + (SELECT COUNT(*) FROM topic_revisions WHERE thread_id = $id)
@@ -1037,7 +1040,7 @@ static async Task VerifyCleanup(string home, string panel, string cli)
         "Refreshing must confirm that the cleaned-up main thread has no remaining note group.");
     var forkNote = await mcp.Tool("handoff_read", new { thread_id = fork });
     var forkTopic = await mcp.Tool("handoff_read", new { thread_id = fork, note_id = noteId });
-    Check(forkNote.GetProperty("summary").GetString() == snapshot
+    Check(forkNote.GetProperty("markdown").GetString() == snapshot
         && forkNote.GetProperty("updated_at").GetString() == snapshotUpdatedAt
         && forkNote.GetProperty("last_read_at").ValueKind == JsonValueKind.Null
         && forkTopic.GetProperty("body").GetString() == topicSnapshot
@@ -1061,7 +1064,7 @@ static async Task VerifyCleanup(string home, string panel, string cli)
     foreach (string id in new[] { archived, restored })
     {
         var note = await mcp.Tool("handoff_read", new { thread_id = id });
-        Check(note.GetProperty("summary").ValueKind == JsonValueKind.String, "Cleanup removed a surviving archived thread note.");
+        Check(note.GetProperty("markdown").ValueKind == JsonValueKind.String, "Cleanup removed a surviving archived thread note.");
     }
     var retainedRead = (await mcp.Tool("handoff_read", new { thread_id = archived })).GetProperty("last_read_at");
     Check(retainedRead.GetString() == archivedRead.GetString(),

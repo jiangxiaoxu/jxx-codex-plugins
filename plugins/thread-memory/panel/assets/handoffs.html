@@ -345,7 +345,7 @@
 <body>
   <main data-view="directory">
     <header>
-      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.127</span></h1>
+      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.128</span></h1>
       <div class="actions">
         <button id="retry-connection" type="button" hidden>Retry connection</button>
         <button id="refresh" type="button" title="Refresh the directory and selected note" disabled>Refresh</button>
@@ -985,7 +985,7 @@
     }
 
     function applyNote(result) {
-      const markdown = result.markdown ?? result.summary ?? "";
+      const markdown = result.markdown ?? "";
       const noteBody = result.body ?? markdown;
       if (markdown !== loadedNote) {
         const body = byId("reader-body");
