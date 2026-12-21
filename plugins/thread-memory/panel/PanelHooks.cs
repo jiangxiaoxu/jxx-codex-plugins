@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,6 +23,9 @@ internal static class PanelHooks
     private static readonly string Command = ExpectedHooks.GetProperty("hooks").GetProperty("PostToolUse")[0]
         .GetProperty("hooks")[0].GetProperty("command").GetString()!;
     private const string Unavailable = "Cannot verify the current hook. Check Settings > Hooks in Codex.";
+    private static readonly int[] StartupRetryDelaysMs = [300, 900];
+    private static readonly TimeSpan CheckBudget = TimeSpan.FromSeconds(8);
+    private sealed class HookNotListedException : IOException { }
     private sealed record Hook(string Status, string Hash);
     private sealed record Review(string Id, Hook Hook, string Version, long Started);
     private static Review? pending;
@@ -53,6 +57,7 @@ internal static class PanelHooks
     private static JsonObject Check(string home, string directory, bool startup, string? reviewId)
     {
         string version = "";
+        Hook? written = null;
         JsonObject Result(string status, string message) => new()
         {
             ["status"] = status, ["message"] = message, ["version"] = version,
@@ -93,17 +98,51 @@ internal static class PanelHooks
 
         JsonObject CheckLocked()
         {
-            if (startup && !PluginEnabled(home))
-                return Result("disabled", "Thread Memory is not enabled.");
+            if (!startup)
+                return Attempt(CheckBudget);
+
+            // The mutex is thread-affine. Sleep only on this background worker,
+            // keeping the input loop responsive and the entire retry sequence exclusive.
+            long started = Stopwatch.GetTimestamp();
+            for (int attempt = 0; ; attempt++)
+            {
+                if (!PluginEnabled(home))
+                    return Result("disabled", "Thread Memory is not enabled.");
+                var remaining = CheckBudget - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                    return Result("unavailable", Unavailable);
+                try
+                {
+                    return Attempt(remaining);
+                }
+                catch (Exception error) when (attempt < StartupRetryDelaysMs.Length
+                    && (error is HookNotListedException || LocalAppServer.IsConnectionFailure(error)))
+                {
+                    int delay = StartupRetryDelaysMs[attempt];
+                    if (Stopwatch.GetElapsedTime(started) + TimeSpan.FromMilliseconds(delay) >= CheckBudget)
+                        return Result("unavailable", Unavailable);
+                    Thread.Sleep(delay);
+                }
+            }
+        }
+
+        JsonObject Attempt(TimeSpan budget)
+        {
             Review? previous = null;
             if (!startup)
             {
                 previous = pending;
                 pending = null;
             }
-            using var server = new LocalAppServer(TimeSpan.FromSeconds(8));
+            using var server = new LocalAppServer(budget);
             server.Connect(home).GetAwaiter().GetResult();
             var hook = Read(server, directory);
+            // A lost response does not tell us whether Codex committed the edit.
+            // After dispatch, every subsequent connection is strictly read-only.
+            if (written is not null)
+                return hook == (written with { Status = "trusted" })
+                    ? Result("approved", "Codex confirmed approval for this version.")
+                    : Result("unavailable", "Codex did not confirm approval. Check Settings > Hooks.");
             if (hook.Status == "managed")
                 return Result("managed", "Codex policy manages this hook.");
             if (hook.Status == "disabled")
@@ -139,6 +178,7 @@ internal static class PanelHooks
                 ["value"] = hook.Hash,
                 ["mergeStrategy"] = "upsert",
             };
+            written = hook;
             var write = server.Request("config/batchWrite", new JsonObject
             {
                 ["edits"] = new JsonArray(edit), ["filePath"] = Path.Combine(home, "config.toml"), ["reloadUserConfig"] = true,
@@ -195,7 +235,13 @@ internal static class PanelHooks
         var entry = result["data"]?.AsArray().Single();
         if (entry?["errors"] is not JsonArray { Count: 0 } || entry["hooks"] is not JsonArray hooks)
             throw new InvalidDataException();
-        var hook = hooks.Single(h => h?["key"]?.GetValue<string>() == Key)!;
+        var hook = hooks.SingleOrDefault(h => h?["key"]?.GetValue<string>() == Key);
+        if (hook is null)
+        {
+            if (hooks.Any(h => h?["pluginId"]?.GetValue<string>() == PluginId))
+                throw new InvalidDataException("Unexpected hook key.");
+            throw new HookNotListedException();
+        }
         if (hook["pluginId"]?.GetValue<string>() != PluginId || hook["source"]?.GetValue<string>() != "plugin"
             || !string.Equals(hook["sourcePath"]?.GetValue<string>(), Path.Combine(directory, "hooks", "hooks.json"),
                 StringComparison.OrdinalIgnoreCase))

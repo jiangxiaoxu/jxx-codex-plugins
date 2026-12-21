@@ -41,7 +41,10 @@ var hook = new JsonObject
     ["enabled"] = true, ["isManaged"] = false, ["trustStatus"] = "untrusted", ["currentHash"] = declaration + "/" + Hash('b'),
 };
 var check = new { action = "check" };
-int connections = 0, lists = 0, writes = 0, upgrades = 0, changeAfterLists = 0;
+int connections = 0, writes = 0, upgrades = 0, changeAfterLists = 0, missingLists = 0;
+var listTimes = new List<long>();
+string? dropReply = null;
+Action? afterMissing = null;
 TaskCompletionSource? startupStarted = null;
 var finishStartup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 int responsiveClients = 0;
@@ -79,6 +82,7 @@ try
         File.WriteAllText(config, marketConfig);
         await RunPanel(FirstApproval);
         await VerifyStartup();
+        await VerifyStartupRetries();
         await RunPanel(VerifyUpdates);
     }
     finally
@@ -178,20 +182,71 @@ async Task VerifyStartup()
     Check(writes == before + 1, "Startup approved a changed declaration.");
     File.WriteAllText(config, trustedConfig);
     previous = connections;
-    int priorLists = lists;
+    int priorLists = listTimes.Count;
     startupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     await Task.WhenAll(RunPanel(), RunPanel());
     startupStarted = null;
-    Check(connections == previous + 1 && lists == priorLists + 3 && writes == before + 2
+    Check(connections == previous + 1 && listTimes.Count == priorLists + 3 && writes == before + 2
         && (string?)hook["trustStatus"] == "trusted", "Expected a single verified and confirmed approval across MCP startups.");
     Check(upgrades == 0 && File.ReadAllText(config) == trustedConfig, "Startup upgraded the marketplace or edited config.toml directly.");
     Check(!File.Exists(Path.Combine(home, "state", "plugins", "thread-memory", "auto-approve-usage-hook")),
         "Automatic approval created a preference file.");
 }
 
+async Task VerifyStartupRetries()
+{
+    async Task Expect(string scenario, int reads, bool write = false, bool discovery = false)
+    {
+        hook["trustStatus"] = "modified";
+        int beforeLists = listTimes.Count, beforeWrites = writes;
+        await RunPanel(expectApprovalAtDiscovery: discovery);
+        Check(listTimes.Count == beforeLists + reads && writes == beforeWrites + (write ? 1 : 0),
+            $"{scenario}: got {listTimes.Count - beforeLists} hook reads and {writes - beforeWrites} writes.");
+    }
+
+    missingLists = 2;
+    int first = listTimes.Count;
+    await Expect("Delayed hook registration", reads: 5, write: true, discovery: true);
+    // Allow clock granularity while catching both immediate retries and a missing backoff.
+    Check(listTimes[first + 1] - listTimes[first] >= 250 && listTimes[first + 2] - listTimes[first + 1] >= 850,
+        "Expected delayed retries after approximately 300 ms and 900 ms.");
+    missingLists = 4;
+    await Expect("Persistently missing hook", reads: 3);
+    missingLists = 0;
+
+    hook["key"] = key + ":1";
+    await Expect("Wrong key for the target plugin", reads: 1);
+    hook["key"] = key;
+    missingLists = 1;
+    afterMissing = () => File.WriteAllText(config, trustedConfig.Replace("enabled = true", "enabled = false"));
+    await Expect("Plugin disabled between attempts", reads: 1);
+    File.WriteAllText(config, trustedConfig);
+    missingLists = 1;
+    afterMissing = () => hook["pluginId"] = "other";
+    await Expect("Different plugin registered on retry", reads: 2);
+    hook["pluginId"] = pluginId;
+
+    dropReply = "hooks/list";
+    await Expect("Lost initial hook response", reads: 4, write: true);
+    // Losing the response to a write permits a readback only, even if trust did not change.
+    foreach (bool applied in new[] { false, true })
+    {
+        int before = connections;
+        confirm = applied;
+        dropReply = "config/batchWrite";
+        await Expect($"Lost write response (applied={applied})", reads: 3, write: true);
+        Check(connections == before + 2 && (string?)hook["trustStatus"] == (applied ? "trusted" : "modified"),
+            "Expected one reconnection to check the uncertain write.");
+    }
+}
+
 async Task VerifyUpdates(Call call)
 {
     await call(check, "trusted");
+    missingLists = 1;
+    int before = listTimes.Count;
+    await call(check, "unavailable");
+    Check(listTimes.Count == before + 1, "An interactive check retried a missing hook.");
     hook["trustStatus"] = "modified";
     hook["currentHash"] = declaration + "/" + Hash('e');
     await call(new { marketplaceName = "other" }, "error", update: Update.Reject);
@@ -369,11 +424,19 @@ object Respond(string method, JsonNode? parameters)
     {
         case "initialize": return new { codexHome = serverHome };
         case "hooks/list":
-            lists++;
+            listTimes.Add(Environment.TickCount64);
             if (changeAfterLists > 0 && --changeAfterLists == 0) hook["currentHash"] = declaration + "/" + Hash('f');
             string cwd = (string)parameters!["cwds"]![0]!;
             Check(cwd == installed, $"Unexpected hook scope: {cwd}");
-            return new { data = new[] { new { cwd, hooks = new[] { hook }, warnings = Array.Empty<string>(), errors = Array.Empty<string>() } } };
+            JsonObject[] available = [hook];
+            if (missingLists > 0)
+            {
+                missingLists--;
+                available = [];
+                afterMissing?.Invoke();
+                afterMissing = null;
+            }
+            return new { data = new[] { new { cwd, hooks = available, warnings = Array.Empty<string>(), errors = Array.Empty<string>() } } };
         case "config/batchWrite":
             writes++;
             var edit = parameters!["edits"]!.AsArray().Single()!;
@@ -423,6 +486,11 @@ async Task Serve(Socket listener, CancellationToken token)
                 if (method == "initialized") { initialized = true; continue; }
                 Check(method == "initialize" || initialized, "Missing app-server initialization.");
                 var reply = new { id = request["id"], result = Respond(method, request["params"]) };
+                if (method == dropReply)
+                {
+                    dropReply = null;
+                    break;
+                }
                 if (method == "hooks/list" && startupStarted?.TrySetResult() == true)
                     await finishStartup.Task.WaitAsync(token);
                 if (method == "marketplace/upgrade" && upgradeStarted.TrySetResult())
