@@ -478,11 +478,12 @@ async Task VerifyCombinedReads(string home)
         $"Missing IDs should be listed once in request order with one lookup hint: {missing.Stderr}");
 
     string[] ids = Enumerable.Range(0, 8).Select(i => new string('x', 63) + i).ToArray();
+    string missingMessage = $"Missing '{string.Join("', '", ids)}'. Run memory topics.";
     CliResult many = await Invoke(home, thread,
         ["read", "--note", "main", .. ids.Select(id => $"--note={id}")], stdin: null);
     Require(many.ExitCode == 1 && many.Stdout == $"## Note `main`\n\n{Main}" &&
-        many.Stderr == $"Failed [note_not_found]: Missing '{string.Join("', '", ids)}'. Run memory topics.\n",
-        $"A long list of missing IDs should remain complete: {many.Stderr}");
+        many.Stderr == $"Failed [note_not_found]: {missingMessage[..400]}…\n",
+        $"Missing topic errors should use the standard 400-character limit: {many.Stderr}");
 }
 
 async Task VerifyTopicGuidance(string home)

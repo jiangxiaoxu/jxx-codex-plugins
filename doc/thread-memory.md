@@ -53,7 +53,7 @@ Use the descriptions to select topics. For example, to review both notes in this
 
 With multiple `--note` options, `memory read` returns successful reads in argument order, including repeated IDs. Each section starts with a heading such as `` ## Note `note-lifecycle` ``, followed by a blank line and the stored Markdown. The CLI inserts two line feeds between sections. An unsaved `--note main` gets a heading and blank line too.
 
-If a directory or note read fails, `memory overview` and multi-note reads keep successful results on stdout, report errors on stderr, and exit `1`. An overview that can read only the main note returns that text alone. A batch read continues past missing topics, then reports each distinct missing ID in one `note_not_found` error with a single lookup hint for the selected thread. Check stderr before interpreting a partial result.
+If a directory or note read fails, `memory overview` and multi-note reads keep successful results on stdout, report errors on stderr, and exit `1`. An overview that can read only the main note returns that text alone. A batch read continues past missing topics and groups distinct missing IDs in one `note_not_found` error. The [standard message limit](#errors-and-exit-codes) can truncate the list or its lookup hint. Check stderr before interpreting a partial result.
 
 With one `--note ID`, `memory read` writes the stored UTF-8 Markdown to stdout without adding a heading or line ending. Use this form to capture a note for editing. Reading an unsaved main note alone with `--note main` succeeds with empty stdout.
 

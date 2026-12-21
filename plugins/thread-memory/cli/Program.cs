@@ -473,8 +473,7 @@ internal static partial class Program
         long? line = null, string? hint = null)
     {
         message = MediaText.OmitDataUrls(message);
-        // A batch of validated topic IDs must remain complete, including the lookup hint.
-        if (message.Length > 400 && code != "note_not_found")
+        if (message.Length > 400)
             message = message[..400] + "…";
         hint = hint is not null ? MediaText.OmitDataUrls(hint)
             : status == 2 ? "Run Thread-Memory COMMAND --help for valid options." : null;
