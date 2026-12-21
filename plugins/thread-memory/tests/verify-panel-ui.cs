@@ -188,29 +188,23 @@ static async Task VerifyHook(DevTools browser)
         el('show-hook').dataset.state === 'review' && visible('approve-hook') && !el('approve-hook').disabled &&
         el('approve-hook').textContent === 'Approve v1.2.3' && el('hook-heading').textContent.includes('Thread Memory v1.2.3') &&
         el('hook-heading').textContent.includes('PostToolUse') && el('hook-message').textContent.includes('<b>this hook</b>') &&
-        !el('auto-hook').checked && el('hook-source').textContent.includes('github.com/jiangxiaoxu/jxx-codex-plugins')
-        """, "The review should identify the current package and hook, render text literally and leave auto approval off.");
+        !el('hook-options').querySelector('input[type=checkbox]') &&
+        el('hook-source').textContent.includes('Codex starts the Thread Memory service') &&
+        el('hook-source').textContent.includes('automatically approves') &&
+        el('hook-source').textContent.includes('github.com/jiangxiaoxu/jxx-codex-plugins')
+        """, "The review should show the current package, hook and automatic startup checks without a preference switch.");
     await browser.Evaluate("el('approve-hook').click(); el('approve-hook').click(); el('check-hook').click()");
-    await browser.Check("el('approve-hook').disabled && el('auto-hook').disabled && el('check-hook').disabled && el('update').disabled",
+    await browser.Check("el('approve-hook').disabled && el('check-hook').disabled && el('update').disabled",
         "A pending approval must block competing hook changes.");
     await Reply("{action:'approve',review_id:'current'}", "{status:'approved',message:'Approval saved.'}");
-    await browser.Check("!visible('approve-hook') && !el('auto-hook').checked && el('hook-message').textContent === 'Approval saved.'",
-        "Manual approval must clear the review without enabling automatic approval.");
-    await browser.Evaluate("el('auto-hook').click()");
-    await Reply("{action:'set_auto',enabled:true}", "{status:'trusted',auto_enabled:true}");
-    await browser.Check("el('auto-hook').checked && el('show-hook').dataset.state === 'trusted'", "The saved preference should be shown.");
-    await browser.Evaluate("el('check-hook').click()");
-    await Reply(check, "{status:'managed',auto_enabled:true}");
-    await browser.Check("el('auto-hook').checked && !el('auto-hook').disabled && !visible('approve-hook')",
-        "A policy change must still allow withdrawing a previous opt-in.");
-    await browser.Evaluate("el('auto-hook').click()");
-    await Reply("{action:'set_auto',enabled:false}", "{status:'managed'}");
-    foreach (string state in new[] { "disabled", "managed", "unavailable" })
+    await browser.Check("!visible('approve-hook') && el('hook-message').textContent === 'Approval saved.'",
+        "Manual approval must clear the review.");
+    foreach (string state in new[] { "approved", "trusted", "disabled", "managed", "unavailable" })
     {
         await browser.Evaluate("el('check-hook').click()");
         await Reply(check, $"{{status:'{state}',review_id:'stale'}}");
-        await browser.Check("!visible('approve-hook') && el('auto-hook').disabled && !el('auto-hook').checked",
-            $"A {state} hook must not allow approval.");
+        await browser.Check($"!visible('approve-hook') && el('show-hook').dataset.state === '{state}'",
+            $"The panel should show the {state} status without offering manual approval.");
     }
     await browser.Evaluate("el('check-hook').click()");
     await Reply(check, "{status:'review'}");
@@ -219,7 +213,7 @@ static async Task VerifyHook(DevTools browser)
     await browser.WaitFor("fixture.hooks.length === 1", "The panel should retry the check.");
     await browser.Evaluate("fixture.hooks.shift().fail('hook_error', 'Service offline.')");
     await browser.WaitFor("""
-        el('hook-message').textContent === 'Service offline.' && el('auto-hook').disabled &&
+        el('hook-message').textContent === 'Service offline.' && !visible('approve-hook') &&
         !el('check-hook').disabled && !visible('status') && !el('search').disabled
         """, "A hook service error should allow a retry and stay separate from the directory status.");
     await browser.Evaluate("el('show-hook').click()");
@@ -1099,7 +1093,7 @@ static class HostFixture
                 break;
               }
               case 'handoff_hook':
-                fixture.hooks.push({args, finish:result => tool({version:'1.2.3',auto_enabled:false,message:'Checked.',...result}), fail:toolError});
+                fixture.hooks.push({args, finish:result => tool({version:'1.2.3',message:'Checked.',...result}), fail:toolError});
                 break;
               case 'handoff_update':
                 fixture.updates.push({args, finish:tool});

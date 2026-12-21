@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ThreadMemoryHook;
@@ -9,11 +11,27 @@ internal static class PanelHooks
 {
     private const string PluginId = "thread-memory@jxx-codex-plugins";
     private const string Key = PluginId + ":hooks/hooks.json:post_tool_use:0:0";
-    private const string Command = "& \"$env:PLUGIN_ROOT/bin/Thread-Memory.exe\" hook post-tool-use";
+    // hooks/list omits some command settings (e.g. workspace roots and failure
+    // policy). Check the whole declaration before granting automatic approval.
+    private static readonly JsonElement ExpectedHooks = JsonElement.Parse("""
+        { "hooks": { "PostToolUse": [{ "matcher": ".*", "hooks": [{
+            "type": "command", "command": "& \"$env:PLUGIN_ROOT/bin/Thread-Memory.exe\" hook post-tool-use",
+            "async": true, "timeout": 10
+        }] }] } }
+        """);
+    private static readonly string Command = ExpectedHooks.GetProperty("hooks").GetProperty("PostToolUse")[0]
+        .GetProperty("hooks")[0].GetProperty("command").GetString()!;
     private const string Unavailable = "Cannot verify the current hook. Check Settings > Hooks in Codex.";
     private sealed record Hook(string Status, string Hash);
     private sealed record Review(string Id, Hook Hook, string Version, long Started);
     private static Review? pending;
+
+    internal static void CheckOnStartup(string home, string directory)
+    {
+        // No synthetic MCP tool request or stdout notification. The UI can always
+        // request a fresh status, including after an unavailable daemon at startup.
+        _ = Check(home, directory, startup: true, reviewId: null);
+    }
 
     internal static JsonObject Run(string home, string directory, JsonElement args)
     {
@@ -23,33 +41,66 @@ internal static class PanelHooks
         if (action switch
         {
             "check" => count != 1,
-            "set_auto" => count != 2 || !args.TryGetProperty("enabled", out var flag)
-                || flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False),
             "approve" => count != 2 || !args.TryGetProperty("review_id", out var id)
                 || id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()),
             _ => true,
         })
             throw new ArgumentException("Invalid hook action.");
 
-        // Only an explicit choice in this app enables future approvals. The preference
-        // is kept outside the plugin cache and is scoped to this one marketplace.
-        string preference = Path.Combine(home, "state", "plugins", "thread-memory", "auto-approve-usage-hook");
-        bool automatic = false;
+        return Check(home, directory, startup: false, action == "approve" ? args.GetProperty("review_id").GetString() : null);
+    }
+
+    private static JsonObject Check(string home, string directory, bool startup, string? reviewId)
+    {
         string version = "";
-        Review? previous = pending;
-        pending = null;
         JsonObject Result(string status, string message) => new()
         {
-            ["status"] = status, ["message"] = message, ["version"] = version, ["auto_enabled"] = automatic,
+            ["status"] = status, ["message"] = message, ["version"] = version,
         };
         try
         {
-            if (action == "set_auto" && !args.GetProperty("enabled").GetBoolean() && File.Exists(preference))
-                File.Delete(preference);
-            automatic = AutoEnabled(preference);
             version = MarketplaceRelease.VersionAt(directory);
             if (!MarketplaceRelease.IsInstalled(home, directory, version))
                 return Result("unavailable", Unavailable);
+
+            // Multiple stdio servers may initialize together. Keep at most one
+            // approval in flight per Codex home, including manual panel checks.
+            string instance = Path.TrimEndingDirectorySeparator(Path.GetFullPath(home)).ToUpperInvariant();
+            string suffix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(instance)));
+            using var mutex = new Mutex(false, @"Local\ThreadMemory.UsageHook." + suffix);
+            try
+            {
+                if (!mutex.WaitOne(startup ? 0 : 9000))
+                    return Result("unavailable", "Another hook check is running. Check again.");
+            }
+            catch (AbandonedMutexException)
+            {
+                // The previous host exited during discovery. Re-read Codex's state.
+            }
+            try
+            {
+                return CheckLocked();
+            }
+            finally
+            {
+                mutex.ReleaseMutex();
+            }
+        }
+        catch (Exception error) when (LocalAppServer.IsUnavailable(error))
+        {
+            return Result("unavailable", Unavailable);
+        }
+
+        JsonObject CheckLocked()
+        {
+            if (startup && !PluginEnabled(home))
+                return Result("disabled", "Thread Memory is not enabled.");
+            Review? previous = null;
+            if (!startup)
+            {
+                previous = pending;
+                pending = null;
+            }
             using var server = new LocalAppServer(TimeSpan.FromSeconds(8));
             server.Connect(home).GetAwaiter().GetResult();
             var hook = Read(server, directory);
@@ -57,28 +108,22 @@ internal static class PanelHooks
                 return Result("managed", "Codex policy manages this hook.");
             if (hook.Status == "disabled")
                 return Result("disabled", "Disabled in Codex. Enable it in Settings > Hooks.");
-            if (action == "set_auto" && args.GetProperty("enabled").GetBoolean())
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(preference)!);
-                File.WriteAllText(preference, PluginId);
-                automatic = true;
-            }
             if (hook.Status == "trusted")
                 return Result("trusted", "Codex trusts the usage hook for this version.");
 
-            bool manual = action == "approve" && previous is not null && previous.Hook == hook
-                && previous.Id == args.GetProperty("review_id").GetString() && previous.Version == version
+            bool manual = reviewId is not null && previous is not null && previous.Hook == hook
+                && previous.Id == reviewId && previous.Version == version
                 && Environment.TickCount64 - previous.Started < 300_000;
-            bool auto = action != "approve" && automatic && hook.Status == "modified"
-                && SameDeclaration(home, hook.Hash) && MarketplaceRelease.Matches(home, directory);
+            bool auto = reviewId is null && MayApprove(home, hook)
+                && ExpectedDeclaration(directory) && MarketplaceRelease.Matches(home, directory);
             if (!manual && !auto)
             {
+                if (startup)
+                    return Result("review", "Review the current version in Thread Memory.");
                 pending = new Review(Guid.NewGuid().ToString("N"), hook, version, Environment.TickCount64);
-                var review = Result("review", action == "approve"
+                var review = Result("review", reviewId is not null
                     ? "This review expired or the hook changed. Review the current version."
-                    : hook.Status == "untrusted" ? "Review the usage hook before its first run."
-                    : automatic ? "Could not verify this update against the local marketplace. Review it manually."
-                    : "The plugin changed. Review the usage hook for this version.");
+                    : "Could not verify this hook for automatic approval. Review it manually.");
                 review["review_id"] = pending.Id;
                 return review;
             }
@@ -86,7 +131,7 @@ internal static class PanelHooks
             // The client supplies neither a configuration key nor an approval hash.
             // Recheck the exact target after comparing the package, then let Codex
             // persist its own opaque approval and refresh the loaded threads.
-            if ((auto && !AutoEnabled(preference)) || Read(server, directory) != hook)
+            if (Read(server, directory) != hook || (auto && !MayApprove(home, hook)))
                 return Result("unavailable", "The hook or its settings changed. Check again.");
             var edit = new JsonObject
             {
@@ -100,23 +145,45 @@ internal static class PanelHooks
             }).GetAwaiter().GetResult();
             if (write["status"]?.GetValue<string>() != "ok" || Read(server, directory) != hook with { Status = "trusted" })
                 return Result("unavailable", "Codex did not confirm approval. Check Settings > Hooks.");
-            return Result("approved", auto ? "Approved the matching marketplace update." : "Codex confirmed approval for this version.");
-        }
-        catch (Exception error) when (LocalAppServer.IsUnavailable(error))
-        {
-            return Result("unavailable", Unavailable);
+            return Result("approved", auto ? "Approved the verified marketplace version." : "Codex confirmed approval for this version.");
         }
     }
 
-    private static bool AutoEnabled(string path) => File.Exists(path) && File.ReadAllText(path) == PluginId;
+    private static bool ExpectedDeclaration(string directory)
+    {
+        var hooks = JsonElement.Parse(File.ReadAllBytes(Path.Combine(directory, "hooks", "hooks.json")),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
+        return JsonElement.DeepEquals(hooks, ExpectedHooks);
+    }
 
-    private static bool SameDeclaration(string home, string hash)
+    private static bool PluginEnabled(string home) => PluginEnabled(SessionFiles.ReadConfig(home));
+
+    private static bool PluginEnabled(TomlTable config) =>
+        config.TryGetValue("plugins", out var plugins) && plugins is TomlTable table
+        && table.TryGetValue(PluginId, out var entry) && entry is TomlTable plugin
+        && plugin.TryGetValue("enabled", out var enabled) && enabled is true;
+
+    private static bool MayApprove(string home, Hook hook)
     {
         var config = SessionFiles.ReadConfig(home);
-        return config.TryGetValue("hooks", out var hooks) && hooks is TomlTable h
-            && h.TryGetValue("state", out var states) && states is TomlTable s
-            && s.TryGetValue(Key, out var entry) && entry is TomlTable e
-            && e.TryGetValue("trusted_hash", out var prior) && Equals(prior, hash.Split('/')[0]);
+        if (!PluginEnabled(config))
+            return false;
+        // A missing record is a first install only when Codex agrees. A modified
+        // hook needs a matching declaration in the active user's config.
+        var table = config;
+        foreach (string field in new[] { "hooks", "state", Key })
+        {
+            if (!table.TryGetValue(field, out var value))
+                return hook.Status == "untrusted";
+            if (value is not TomlTable child)
+                return false;
+            table = child;
+        }
+        if (table.TryGetValue("enabled", out var enabled) && enabled is not true)
+            return false;
+        return table.TryGetValue("trusted_hash", out var prior)
+            ? hook.Status == "modified" && Equals(prior, hook.Hash.Split('/')[0])
+            : hook.Status == "untrusted";
     }
 
     private static Hook Read(LocalAppServer server, string directory)
@@ -141,6 +208,7 @@ internal static class PanelHooks
         if (hook["eventName"]?.GetValue<string>() != "postToolUse" || hook["handlerType"]?.GetValue<string>() != "command"
             || hook["command"]?.GetValue<string>() != Command || hook["async"]?.GetValue<bool>() != true
             || hook["matcher"]?.GetValue<string>() != ".*" || hook["timeoutSec"]?.GetValue<int>() != 10
+            || hook["statusMessage"] is not null || hook["additionalContextLimit"] is not null
             || status is not ("trusted" or "modified" or "untrusted")
             || hook["currentHash"]?.GetValue<string>() is not string hash
             || hash.Split('/') is not [var declaration, var content] || !IsDigest(declaration) || !IsDigest(content))
