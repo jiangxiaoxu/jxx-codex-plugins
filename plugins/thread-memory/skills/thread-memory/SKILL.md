@@ -13,26 +13,19 @@ Commands default to your own thread via `CODEX_THREAD_ID`. Use `--thread UUID` f
 
 Subagents start with their own empty notes. When dispatching work, you can point the agent to a specific note, for example, “For the packaging constraints, use `$thread-memory` and run `& $cli memory read --parent --note release`.” Include the task and current constraints in the assignment.
 
-As a subagent, use `memory topics --parent` to find a topic or `memory read --parent --note main` for broader background. These commands read your direct spawn parent's latest saved notes without copying them. If a different thread dispatches the work, use its supplied `--thread UUID` instead of `--parent`. Omit both selectors to maintain your own checkpoint.
+As a subagent, use `memory overview --parent` for the topic directory and main note, or `memory read --parent --note ID` for a known topic. These commands read your direct spawn parent's latest saved notes without copying them. If a different thread dispatches the work, use its supplied `--thread UUID` instead of `--parent`. Omit both selectors to maintain your own checkpoint.
 
 ## Resume after a context reset
 
-Read the topic directory and main note after a reset. Either can help if the other fails.
+After a reset, read your topic directory and main note together.
 
 ```powershell
-$PSNativeCommandUseErrorActionPreference = $false
-& $cli memory topics
-$topicsExit = $LASTEXITCODE
-''
-& $cli memory read --note main
-$mainExit = $LASTEXITCODE
-if ($topicsExit -ne 0) { exit $topicsExit }
-exit $mainExit
+& $cli memory overview
 ```
 
-Check the main note against the current request and, for subagents, the latest assignment and Board decisions before resuming. Open topics by description with `memory read --note ID`. For long notes, [read the relevant section](references/notes.md#read-part-of-a-thread-note). To resume a subject without a reset, start with `memory topics`.
+Check the main note against the current request and, for subagents, the latest assignment and Board decisions. Select relevant topics by description. [Read them together](references/notes.md#read-notes-together) by repeating `--note`, for example `memory read --note release --note packaging`. For long notes, [read the relevant section](references/notes.md#read-part-of-a-thread-note). To resume a subject without a reset, use `memory topics` if you need the directory.
 
-A successful empty main read means no main note has been saved. Diagnose a failed read before replacing a note. Notes survive rollback. Check saved decisions against the current request and use [rollout history](#look-up-rollout-history) if uncertain.
+A successful overview with only the directory means no main note has been saved. An overview or batch read can return partial results on failure. Check stderr and diagnose failed reads before replacing notes. Notes survive rollback. Use [rollout history](#look-up-rollout-history) to verify uncertain decisions.
 
 ## Save a checkpoint before a context reset
 
@@ -61,6 +54,8 @@ Keep what the next window needs to resume. Remove stale and duplicate material, 
 ## Look up rollout history
 
 Start with `transcript --last 6` for recent chat, `transcript --window previous --last 6` for the last closed window, or `search "phrase" --limit 5` for rollout records. Use `read --item-id ID` for a recorded `item_id` or `read --ref REF` to expand a specific hit on the same source.
+
+Read note Markdown and `transcript --format markdown` directly. For JSON, use `jq` to extract [chat and search hits](references/history.md#chat-and-rollout-records) from `.items[].text` or [record fields](references/history.md#read-more-of-one-record) from `.items[].fields[].text` with `read`. Check truncation and pagination before treating an excerpt as complete.
 
 See [history queries](references/history.md) for filters, fork ancestry, recorded instructions, tool payloads, attachments, window UUIDs, recovery, and cumulative token usage.
 

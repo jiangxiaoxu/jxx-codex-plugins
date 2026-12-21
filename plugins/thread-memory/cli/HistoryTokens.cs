@@ -20,53 +20,14 @@ internal sealed class HistoryTokens
 
     internal static JsonObject Context(HistorySource source)
     {
-        var windows = new WindowIds(source.Segments);
-        var capacities = new Dictionary<string, long>(StringComparer.Ordinal);
-        long? initial = null, used = null;
-        string? turn = null, timestamp = null;
-        foreach (var row in source.Rows(scoped: false, includeRevision: false))
+        var context = source.IndexedContext();
+        if (context is null)
         {
-            if (row.Type == "compacted")
-            {
-                windows.Close(row.Segment, row.Payload);
-                initial = used = null;
-                turn = timestamp = null;
-                // The same turn can continue into the next window.
-                continue;
-            }
-            if (row.Origin != "current")
-                continue;
-            if (row.Type == "event_msg" && row.ItemType is "task_started" or "turn_started"
-                && row.Turn is { Length: > 0 } id && HistoryMetadata.Count(row.Payload.Get("model_context_window")) is long size && size > 0)
-                capacities[id] = size;
-            if (row.Type != "token_usage_record")
-                continue;
-
-            var usage = row.Payload.Get("usage");
-            initial ??= HistoryMetadata.Count(usage.Get("input_tokens"));
-            if (HistoryMetadata.Count(usage.Get("total_tokens")) is long total)
-            {
-                used = total;
-                turn = row.Payload.Text("turn_id") ?? row.Value.Text("turn_id") ?? row.Turn;
-                timestamp = row.Timestamp;
-            }
+            context = new ContextUsage(new WindowIds(source.Segments).Current);
+            foreach (var row in source.Rows(scoped: false, includeRevision: false))
+                context.Add(row);
         }
-
-        long? capacity = turn is not null && capacities.TryGetValue(turn, out long limit) ? limit : null;
-        return new JsonObject
-        {
-            ["thread_id"] = source.ThreadId,
-            ["window_id"] = windows.Current?.ToString("D"),
-            ["turn_id"] = turn,
-            ["timestamp"] = timestamp,
-            ["estimated"] = true,
-            ["used_tokens"] = used,
-            ["initial_tokens"] = initial,
-            ["growth_tokens"] = used - initial,
-            ["context_window"] = capacity,
-            ["used_percent"] = used.HasValue && capacity.HasValue
-                ? Math.Round(100m * used.Value / capacity.Value, 2, MidpointRounding.AwayFromZero) : (decimal?)null,
-        };
+        return context.Report(source.ThreadId);
     }
 
     internal static JsonObject Run(CliOptions args, HistorySource source)
@@ -210,5 +171,63 @@ internal sealed class HistoryTokens
             item["tokens"] = OutputFor(summary);
             yield return (summary.Cursor, item);
         }
+    }
+}
+
+// Both the streaming reader and the incremental index use the same window and turn rules.
+internal sealed class ContextUsage(Guid? windowId)
+{
+    internal Guid? WindowId { get; private set; } = windowId;
+    internal long? Initial { get; set; }
+    internal long? Used { get; set; }
+    internal string? Turn { get; set; }
+    internal string? Timestamp { get; set; }
+    internal Dictionary<string, long> Capacities { get; } = new(StringComparer.Ordinal);
+
+    internal void Add(HistoryRow row)
+    {
+        if (row.Type == "compacted")
+        {
+            WindowId = WindowIds.Read(row.Payload, "window_id");
+            Initial = Used = null;
+            Turn = Timestamp = null;
+            // The same turn can continue into the next window.
+            return;
+        }
+        if (row.Origin != "current")
+            return;
+        if (row.Type == "event_msg" && row.ItemType is "task_started" or "turn_started"
+            && row.Turn is { Length: > 0 } id && HistoryMetadata.Count(row.Payload.Get("model_context_window")) is long size && size > 0)
+            Capacities[id] = size;
+        if (row.Type != "token_usage_record")
+            return;
+
+        var usage = row.Payload.Get("usage");
+        Initial ??= HistoryMetadata.Count(usage.Get("input_tokens"));
+        if (HistoryMetadata.Count(usage.Get("total_tokens")) is long total)
+        {
+            Used = total;
+            Turn = row.Payload.Text("turn_id") ?? row.Value.Text("turn_id") ?? row.Turn;
+            Timestamp = row.Timestamp;
+        }
+    }
+
+    internal JsonObject Report(string? threadId)
+    {
+        long? capacity = Turn is not null && Capacities.TryGetValue(Turn, out long limit) ? limit : null;
+        return new JsonObject
+        {
+            ["thread_id"] = threadId,
+            ["window_id"] = WindowId?.ToString("D"),
+            ["turn_id"] = Turn,
+            ["timestamp"] = Timestamp,
+            ["estimated"] = true,
+            ["used_tokens"] = Used,
+            ["initial_tokens"] = Initial,
+            ["growth_tokens"] = Used - Initial,
+            ["context_window"] = capacity,
+            ["used_percent"] = Used.HasValue && capacity.HasValue
+                ? Math.Round(100m * Used.Value / capacity.Value, 2, MidpointRounding.AwayFromZero) : (decimal?)null,
+        };
     }
 }

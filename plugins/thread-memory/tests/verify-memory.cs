@@ -46,6 +46,9 @@ try
     scenario = "other-note directory, explicit IDs, exact Markdown, and topic archival";
     await VerifyTopics(NewHome("topics"));
     Console.WriteLine($"Passed {scenario}.");
+    scenario = "overview, ordered batch reads, partial failures, and self-read times";
+    await VerifyCombinedReads(NewHome("combined-reads"));
+    Console.WriteLine($"Passed {scenario}.");
     scenario = "topic size and description guidance on stderr";
     await VerifyTopicGuidance(NewHome("topic-guidance"));
     Console.WriteLine($"Passed {scenario}.");
@@ -119,6 +122,13 @@ async Task VerifySpawn(string home)
     await AssertTopicSaved(home, root, "shared", laterTopic, created: false);
     await AssertTopicSaved(home, root, "late", laterTopic, created: true);
 
+    string directory = await Query(home, root, ["topics"]);
+    foreach (string[] selector in new string[][] { ["--parent"], ["--thread", root] })
+    {
+        AssertRead(await Query(home, none, ["overview", .. selector]), directory + "\n" + Later);
+        AssertRead(await Query(home, none, ["read", .. selector, "--note", "late", "--note", "main"]),
+            $"## Note `late`\n\n{laterTopic}\n\n## Note `main`\n\n{Later}");
+    }
     foreach (string thread in new[] { none, all })
     {
         AssertTopics(await Query(home, thread, ["topics"]));
@@ -139,6 +149,10 @@ async Task VerifySpawn(string home)
     AssertTopics(await Query(home, nested, ["topics", "--parent"]));
     AssertRead(await Query(home, nested, ["read", "--parent", "--note", "main"]), "");
     await AssertMemoryError(home, nested, ["read", "--parent", "--note", "shared"], "note_not_found");
+    CliResult parentRead = await Invoke(home, nested, ["read", "--parent", "--note", "shared", "--note", "main"], stdin: null);
+    Require(parentRead.ExitCode == 1 && parentRead.Stdout == "## Note `main`\n\n" &&
+        parentRead.Stderr.Contains("memory topics --parent", StringComparison.Ordinal),
+        "A missing parent topic should keep the parent lookup hint and the empty parent main section.");
 
     const string Local = "Direct parent's local notes";
     string localTopic = Topic(Local, "Agent Markdown");
@@ -204,6 +218,8 @@ async Task VerifyParentSelection(string home)
     await AssertNoteRead(home, isolated, "main", "Local");
 
     string child = MakeRollout(home, timestamp: birth, spawnParent: root);
+    await AssertMemoryError(home, root, ["overview", "--parent"], "invalid_input");
+    await AssertMemoryError(home, child, ["overview", "--parent", "--thread", root], "invalid_arguments", 2);
     await AssertMemoryError(home, child, ["topics", "--parent", "--thread", root], "invalid_arguments", 2);
     await AssertMemoryError(home, child, ["--thread", child, "read", "--parent", "--note", "main"], "invalid_arguments", 2);
     await AssertMemoryError(home, child, ["read", "--parent"], "invalid_arguments", 2);
@@ -211,11 +227,14 @@ async Task VerifyParentSelection(string home)
     await AssertMemoryError(home, child, ["topics", $"--parent={root}"], "invalid_arguments", 2);
     await AssertMemoryError(home, child, ["write", "--parent", "--note", "main"], "invalid_arguments", 2, stdin: "Replacement");
     await AssertMemoryError(home, child, ["delete", "shared", "--parent"], "invalid_arguments", 2);
-    foreach (string action in new[] { "topics", "read", "write", "delete" })
+    foreach (string action in new[] { "overview", "topics", "read", "write", "delete" })
     {
         string help = await Query(home, child, [action, "--help"]);
-        Require(help.Contains("--parent", StringComparison.Ordinal) == (action is "topics" or "read"),
+        Require(help.Contains("--parent", StringComparison.Ordinal) == (action is "overview" or "topics" or "read"),
             $"Unexpected --parent availability in memory {action} help.");
+        if (action == "read")
+            Require(help.Contains("--note ID [--note ID ...]", StringComparison.Ordinal),
+                "Read help should show how to request multiple notes.");
     }
 }
 
@@ -292,7 +311,8 @@ async Task VerifyTopics(string home)
     string thread = MakeRollout(home);
     string other = MakeRollout(home);
     string memoryHelp = (await Query(home, thread, ["--help"])).ReplaceLineEndings("\n");
-    Require(memoryHelp.Contains("Thread-Memory memory topics\n", StringComparison.Ordinal) &&
+    Require(memoryHelp.Contains("Thread-Memory memory overview\n", StringComparison.Ordinal) &&
+        memoryHelp.Contains("Thread-Memory memory topics\n", StringComparison.Ordinal) &&
         memoryHelp.Contains("Thread-Memory memory read --note main\n", StringComparison.Ordinal) &&
         memoryHelp.Contains("Thread-Memory memory read --note ID\n", StringComparison.Ordinal) &&
         memoryHelp.Contains("memory write --note ID", StringComparison.Ordinal),
@@ -305,6 +325,7 @@ async Task VerifyTopics(string home)
     AssertTopics(await Query(home, thread, ["topics"]));
     AssertRead(await Query(home, thread, ["read", "--note", "main"]), "");
     await AssertMemoryError(home, thread, ["topics", "--note", "first"], "invalid_arguments", 2);
+    await AssertMemoryError(home, thread, ["overview", "--note", "main"], "invalid_arguments", 2);
     await AssertMemoryError(home, thread, ["delete"], "invalid_arguments", 2);
     await AssertMemoryError(home, thread, ["delete", "--note", "first"], "invalid_arguments", 2);
     await AssertMemoryError(home, thread, ["delete", "main"], "invalid_note_id");
@@ -327,6 +348,9 @@ async Task VerifyTopics(string home)
     AssertTopics(await Query(home, thread, ["topics"]), (selectedId, FirstDescription), ("second", secondDescription));
 
     string replacement = Topic("Unexpected replacement", "Valid Markdown for either destination.");
+    await AssertMemoryError(home, thread, ["delete", "first", "second"], "invalid_arguments", 2);
+    await AssertMemoryError(home, thread, ["delete", "--note", "first", "--note", "second"], "invalid_arguments", 2);
+    await AssertMemoryError(home, thread, ["read", "--note=", "--note", "main"], "invalid_arguments", 2);
     await AssertMemoryError(home, thread, ["write", "--note", selectedId, "--note", "main"],
         "invalid_arguments", 2, stdin: replacement);
     await AssertMemoryError(home, thread, ["write", "--note=main", $"--note={selectedId}"],
@@ -395,6 +419,57 @@ async Task VerifyTopics(string home)
     await AssertTopicSaved(home, thread, "first", updated, created: true);
 }
 
+async Task VerifyCombinedReads(string home)
+{
+    string thread = MakeRollout(home);
+    AssertTopics(await Query(home, thread, ["overview"]));
+    string first = Topic("First topic", "目录\r\n\r\n", newline: "\r\n");
+    string second = Topic("Second topic", "No final newline.");
+    await AssertTopicSaved(home, thread, "first", first, created: true);
+    await AssertTopicSaved(home, thread, "second", second, created: true);
+    string directory = await Query(home, thread, ["topics"]);
+    AssertRead(await Query(home, thread, ["overview"]), directory);
+    AssertRead(await Query(home, thread, ["read", "--note=first", "--note", "main"]),
+        $"## Note `first`\n\n{first}\n\n## Note `main`\n\n");
+
+    const string Main = "# Checkpoint\r\nNext step.";
+    AssertSaved(await Query(home, thread, ["write", "--note", "main"], Main), Main);
+    AssertRead(await Query(home, thread, ["overview"]), directory + "\n" + Main);
+    using var database = OpenMemoryDatabase(home);
+    using var sql = database.CreateCommand();
+    sql.Parameters.AddWithValue("$thread", thread);
+    sql.CommandText = """
+        SELECT (SELECT last_read_us FROM memory_reads WHERE thread_id = $thread) > 0
+           AND (SELECT COUNT(*) FROM topic_reads) = 1
+           AND (SELECT note_id FROM topic_reads) = 'first'
+        """;
+    Require(sql.ExecuteScalar() is 1L, "Overview should record the saved main note without marking listed topics read.");
+    sql.CommandText = """
+        UPDATE memory_reads SET last_read_us = 1 WHERE thread_id = $thread;
+        UPDATE topic_reads SET last_read_us = 1 WHERE thread_id = $thread;
+        """;
+    Require(sql.ExecuteNonQuery() == 2, "Could not reset the main and first topic read times.");
+
+    CliResult partial = await Invoke(home, thread,
+        ["read", "--note=second", "--note", "missing", "--note", "main", "--note=Bad", "--note", "first"], stdin: null);
+    Require(partial.ExitCode == 1 &&
+        partial.Stderr.Contains("Failed [note_not_found]", StringComparison.Ordinal) &&
+        partial.Stderr.Contains("missing", StringComparison.Ordinal) &&
+        partial.Stderr.Contains("Failed [invalid_note_id]", StringComparison.Ordinal),
+        $"Expected errors for both failed selectors, got exit {partial.ExitCode}: {partial.Stderr}");
+    AssertRead(partial.Stdout, $"## Note `second`\n\n{second}\n\n## Note `main`\n\n{Main}\n\n## Note `first`\n\n{first}");
+    sql.CommandText = """
+        SELECT (SELECT last_read_us FROM memory_reads WHERE thread_id = $thread) > 1
+           AND (SELECT COUNT(*) FROM topic_reads WHERE thread_id = $thread AND note_id IN ('first', 'second')
+                AND last_read_us > 1) = 2
+        """;
+    Require(sql.ExecuteScalar() is 1L, "A partial read must record every successfully delivered note.");
+
+    AssertRead(await Query(home, thread, ["read", "--note", "second", "--note=first", "--note=second"]),
+        $"## Note `second`\n\n{second}\n\n## Note `first`\n\n{first}\n\n## Note `second`\n\n{second}");
+    await AssertMemoryError(home, thread, ["read", "--note", "missing", "--note", "absent"], "note_not_found");
+}
+
 async Task VerifyTopicGuidance(string home)
 {
     string thread = MakeRollout(home);
@@ -440,6 +515,19 @@ async Task VerifyTopicGuidance(string home)
         warnings[^2].StartsWith("Warning [topic_description]:", StringComparison.Ordinal) &&
         warnings[^1] == "- 'long-description' (121 characters)",
         $"Expected urgent topics first, then other oversized topics in descending byte order, then the long description: {string.Join('\n', warnings)}");
+
+    string main = new string('x', NoticeThreshold + 1);
+    await AssertNoteWritten(home, thread, "main", main, main, "saved");
+    CliResult overview = await Invoke(home, thread, ["overview"], stdin: null);
+    Require(overview.ExitCode == 0 && overview.Stdout.EndsWith("\n\n" + main, StringComparison.Ordinal) &&
+        overview.Stderr.Contains(string.Join('\n', warnings), StringComparison.Ordinal) &&
+        overview.Stderr.Contains("Warning [note_size]: Note 'main'", StringComparison.Ordinal),
+        $"Overview should retain directory and main warnings: {overview.Stderr}");
+    CliResult batch = await Invoke(home, thread, ["read", "--note", "urgent", "--note", "a-medium"], stdin: null);
+    Require(batch.ExitCode == 0 && batch.Stderr.Contains("Warning [note_size]: Note 'urgent'", StringComparison.Ordinal) &&
+        batch.Stderr.Contains("Warning [note_size]: Note 'a-medium'", StringComparison.Ordinal),
+        $"Each large note should retain its size warning in a batch: {batch.Stderr}");
+    AssertRead(batch.Stdout, $"## Note `urgent`\n\n{urgent}\n\n## Note `a-medium`\n\n{medium}");
 }
 
 async Task VerifyLegacyMain(string home)
@@ -605,6 +693,11 @@ async Task VerifyTopicFork(string home)
     const string OwnMain = "Main note updated before the original fork rollout was restored.";
     await Query(home, uncertain, ["write", "--note", "main"], stdin: OwnMain);
     AssertRead(await Query(home, uncertain, ["read", "--note", "main"]), OwnMain);
+    CliResult overview = await Invoke(home, uncertain, ["overview"], stdin: null);
+    Require(overview.ExitCode == 1 && overview.Stdout == OwnMain &&
+        overview.Stderr.Contains("Failed [invalid_input]", StringComparison.Ordinal) &&
+        overview.Stderr.Contains("cannot inherit thread note:", StringComparison.Ordinal),
+        $"Overview should return the local main note and report unavailable topics: {overview.Stderr}");
     string lateFromMiddle = MakeRollout(home, uncertain, DateTime.UtcNow.ToString("O"));
 
     sql.Parameters.Clear();

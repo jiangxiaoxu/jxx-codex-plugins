@@ -612,10 +612,33 @@ internal sealed class HistorySource
         if (scope?.Segment is { } name && !Segments.Any(scope.Selects))
             throw new CliInputException($"segment is not in the rollout lineage: {name}");
 
-        if (scope is not null && observe is null && (scope.Window is not null || scope.Since is not null
-            || scope.Until is not null || scope.First > 1 || scope.Last is not null || options.Has("--cursor")))
+        // Window filters across segments need the full timeline. For plain ID lookups
+        // each segment can restrict the search to its own indexed candidates.
+        if (scope is { Window: null } && observe is null && options.Has("--item-id") && CanIndexSegments)
         {
-            bool build = scope.Window is not null || scope.Since is not null || scope.Until is not null;
+            foreach (var segment in Segments)
+            {
+                if (!scope.Selects(segment))
+                    continue;
+                using var index = OpenSegmentIndex(segment, build: true)
+                    ?? throw new HistoryIndexUnavailable("Segment index unavailable.");
+                try
+                {
+                    foreach (var row in IndexedRows(index, scope, includeRevision, sourceSegment: segment))
+                        yield return row;
+                }
+                finally
+                {
+                    index.Verify();
+                }
+            }
+            yield break;
+        }
+
+        bool build = scope is not null && (scope.Window is not null || scope.Since is not null
+            || scope.Until is not null || options.Has("--item-id"));
+        if (scope is not null && observe is null && (build || scope.First > 1 || scope.Last is not null || options.Has("--cursor")))
+        {
             using var index = OpenIndex(build, throughLine: build ? null : scope.Last);
             if (index is not null)
             {
@@ -719,11 +742,67 @@ internal sealed class HistorySource
         return true;
     }
 
+    internal ContextUsage? IndexedContext()
+    {
+        if (Segments.Count == 1)
+        {
+            using var index = OpenIndex(build: true);
+            index?.Verify();
+            return index?.Context;
+        }
+        if (!CanIndexSegments)
+            return null;
+
+        var indexes = new List<HistoryIndex>();
+        try
+        {
+            var combined = new ContextUsage(new WindowIds(Segments).Current);
+            foreach (var segment in Segments)
+            {
+                var index = OpenSegmentIndex(segment, build: true);
+                if (index is null)
+                    return null;
+                indexes.Add(index);
+                var part = index.Context;
+                if (index.Checkpoints().Any())
+                    combined = new ContextUsage(part.WindowId);
+                combined.Initial ??= part.Initial;
+                if (part.Used.HasValue)
+                {
+                    combined.Used = part.Used;
+                    combined.Timestamp = part.Timestamp;
+                    combined.Turn = part.Turn;
+                }
+            }
+            // A task_started event can be in an earlier segment than its usage.
+            foreach (var index in indexes)
+            {
+                if (combined.Turn is { } turn && index.Capacity(turn) is long limit)
+                    combined.Capacities[turn] = limit;
+                index.Verify();
+            }
+            return combined;
+        }
+        finally
+        {
+            foreach (var index in indexes)
+                index.Dispose();
+        }
+    }
+
+    private bool CanIndexSegments => allowIndex && !salvage && Segments.Count > 1 &&
+        Segments.All(s => s.Header.Text("id") == ThreadId && !IsLegacyCopiedFork(s)
+            && s.Path.EndsWith(".jsonl", StringComparison.Ordinal));
+
     // Legacy ownership is discovered while scanning and is not stored in the index.
     private HistoryIndex? OpenIndex(bool build, long? throughLine = null) =>
         allowIndex && !salvage && Segments.Count == 1 && !IsLegacyCopiedFork(Segments[0])
-            ? HistoryIndex.TryOpen(options.Home, Segments[0], ScanIndex, build, throughLine)
+            ? OpenSegmentIndex(Segments[0], build, throughLine)
             : null;
+
+    private HistoryIndex? OpenSegmentIndex(HistorySegment segment, bool build, long? throughLine = null) =>
+        HistoryIndex.TryOpen(options.Home, segment,
+            (file, line, offset, size, state) => ScanIndex(segment, file, line, offset, size, state), build, throughLine);
 
     private Scope IndexStart(Scope scope)
     {
@@ -740,25 +819,23 @@ internal sealed class HistorySource
         return scope with { First = Math.Max(scope.First, line - preceding) };
     }
 
-    private IEnumerable<HistoryIndexedRecord> ScanIndex(FileStream source, long line, long offset, long size, HistoryAnnotation state)
+    private IEnumerable<HistoryIndexedRecord> ScanIndex(HistorySegment segment, FileStream source, long line, long offset, long size, HistoryAnnotation state)
     {
         using var reader = new HistoryLineReader(source);
         reader.Seek(offset);
-        foreach (var item in Scan(Segments[0], reader, line, offset, size, state, 0, fingerprint: false, borrow: true))
+        foreach (var item in Scan(segment, reader, line, offset, size, state, 0, fingerprint: false, borrow: true))
         {
             var row = item.Row;
             if (row.NextOffset == 0)
                 throw new HistoryIndexUnavailable("The rollout has an unterminated final record.");
-            long? explicitWindow = HistoryWire.Integer(row.Payload, "window_number");
-            yield return new HistoryIndexedRecord(row.Line, row.Offset, row.NextOffset - row.Offset, row.Timestamp,
-                row.Type == "compacted", explicitWindow is >= 0 and <= int.MaxValue ? (int)explicitWindow.Value : null, item.Next);
+            yield return new HistoryIndexedRecord(row, item.Next);
         }
     }
 
     private IEnumerable<HistoryRow> IndexedRows(HistoryIndex index, Scope scope, bool fingerprint, bool reverse = false,
-        long[]? exactLines = null)
+        long[]? exactLines = null, HistorySegment? sourceSegment = null)
     {
-        var segment = Segments[0];
+        var segment = sourceSegment ?? Segments[0];
         using var reader = new HistoryLineReader(index.File);
         var ids = new WindowIds(Segments);
         var checkpoints = new List<(long Line, int Number)>();
@@ -795,8 +872,9 @@ internal sealed class HistorySource
             last = Math.Min(last ?? checkpoints[match].Line, checkpoints[match].Line);
         }
 
+        string? itemId = options.One("--item-id");
         var candidates = exactLines is null
-            ? index.Rows(first, last, scope.Since, scope.Until, reverse)
+            ? index.Rows(first, last, scope.Since, scope.Until, reverse, itemId)
             : exactLines.SelectMany(line => index.Rows(line, line, scope.Since, scope.Until));
         foreach (var candidate in candidates)
         {
@@ -806,6 +884,8 @@ internal sealed class HistorySource
             int previous = preceding < 0 ? 0 : checkpoints[preceding].Number;
             var row = Annotate(segment, candidate.Line, candidate.Offset, candidate.Offset + candidate.Length,
                 raw, decoded, false, candidate.State, previous, fingerprint).Row;
+            if (itemId is not null && RecordProjection.IndexedItemId(row) != itemId)
+                throw new HistoryIndexUnavailable("An indexed item ID changed.");
             if (scope.Selects(row))
                 yield return row;
         }

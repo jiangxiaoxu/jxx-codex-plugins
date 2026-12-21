@@ -12,8 +12,8 @@ namespace ThreadMemoryCli;
 internal readonly record struct HistoryAnnotation(string? Cwd, string? ActiveTurn = null, bool InPrefix = false,
     bool OwnsLegacyHistory = false);
 
-internal readonly record struct HistoryIndexedRecord(long Line, long Offset, long Length, string? Timestamp,
-    bool Checkpoint, int? WindowNumber, HistoryAnnotation Next);
+// Row is borrowed from the scanner until its next MoveNext.
+internal readonly record struct HistoryIndexedRecord(HistoryRow Row, HistoryAnnotation Next);
 
 internal readonly record struct HistoryIndexLocation(long Line, long Offset, long Length, long? TimestampMicroseconds,
     HistoryAnnotation State);
@@ -22,7 +22,7 @@ internal sealed class HistoryIndexUnavailable(string message) : Exception(messag
 
 internal sealed class HistoryIndex : IDisposable
 {
-    private const int Version = 1;
+    private const int Version = 2;
     private const int AnchorBytes = 4096;
     private const int BusyTimeoutMilliseconds = 250;
 
@@ -39,6 +39,7 @@ internal sealed class HistoryIndex : IDisposable
     }
 
     internal FileStream File { get; }
+    internal ContextUsage Context => position.Context;
 
     private sealed record FileSeal(string Device, string Inode, long Size, string Modified, byte[] Prefix, byte[] Tail)
     {
@@ -46,14 +47,14 @@ internal sealed class HistoryIndex : IDisposable
             Modified == other.Modified && Prefix.AsSpan().SequenceEqual(other.Prefix) && Tail.AsSpan().SequenceEqual(other.Tail);
     }
 
-    private sealed record IndexPosition(long Key, FileSeal Seal, long LastLine, long StateLine, HistoryAnnotation State);
+    private sealed record IndexPosition(long Key, FileSeal Seal, long LastLine, long StateLine, HistoryAnnotation State,
+        ContextUsage Context);
 
     internal static HistoryIndex? TryOpen(string home, HistorySegment segment,
         Func<FileStream, long, long, long, HistoryAnnotation, IEnumerable<HistoryIndexedRecord>> scan,
         bool build = true, long? throughLine = null)
     {
-        if (segment.EndOffset is not null || segment.EndOrdinal is not null ||
-            !segment.Path.EndsWith(".jsonl", StringComparison.Ordinal))
+        if (!segment.Path.EndsWith(".jsonl", StringComparison.Ordinal))
             return null;
 
         FileStream? source = null;
@@ -66,13 +67,28 @@ internal sealed class HistoryIndex : IDisposable
             if (!InSessionDirectory(path, home) || VerifiedOwner(rollout.Name, segment.Header) is not string owner)
                 return null;
 
+            // A resumed thread may reference only a prefix of its previous segment.
+            // Keep that exact cutoff separate from queries of the complete file.
+            if (segment.EndOffset is long end)
+                path += FormattableString.Invariant($"|{end}:{segment.EndOrdinal}");
+            FileSeal Seal(RolloutFileStat stat)
+            {
+                if (segment.EndOffset is long cutoff)
+                {
+                    if (cutoff > stat.Length)
+                        throw new HistoryIndexUnavailable("Rollout is shorter than the recorded cutoff.");
+                    stat = stat with { Length = cutoff };
+                }
+                return CaptureSeal(rollout.Key, source, segment.Header, stat);
+            }
+
             string databasePath = Path.Combine(home, "state", "plugins", "thread-memory", "rollout-index.sqlite3");
             FileSeal? initialSeal = null;
             if (!System.IO.File.Exists(databasePath))
             {
                 if (!build)
                     return null;
-                initialSeal = CaptureSeal(rollout.Key, source, segment.Header, rollout.Stat);
+                initialSeal = Seal(rollout.Stat);
             }
 
             if (build)
@@ -89,7 +105,7 @@ internal sealed class HistoryIndex : IDisposable
                 MatchesPrefix(rollout.Key, source, found.Seal);
             if (!coveringPrefix)
             {
-                FileSeal seal = initialSeal ?? CaptureSeal(rollout.Key, source, segment.Header, rollout.Stat);
+                FileSeal seal = initialSeal ?? Seal(rollout.Stat);
                 if (found is null || !found.Seal.SameAs(seal))
                 {
                     Run(connection, "ROLLBACK");
@@ -99,9 +115,10 @@ internal sealed class HistoryIndex : IDisposable
                         return null;
                     RolloutFileStat current = RolloutFileStat.Capture(source);
                     if (current != rollout.Stat)
-                        seal = CaptureSeal(rollout.Key, source, segment.Header, current);
+                        seal = Seal(current);
                     if (found is null || !found.Seal.SameAs(seal))
-                        Refresh(connection, path, owner, rollout.Key, source, segment.Header, scan, seal, found);
+                        Refresh(connection, path, owner, rollout.Key, source, segment.Header, scan, seal,
+                            segment.EndOffset.HasValue ? null : found);
                     Run(connection, "COMMIT");
                     Run(connection, "BEGIN");
                     found = ReadPosition(connection, path);
@@ -143,6 +160,13 @@ internal sealed class HistoryIndex : IDisposable
         throw new HistoryIndexUnavailable("Rollout changed during indexed search.");
     }
 
+    internal long? Capacity(string turn)
+    {
+        using var statement = Prepare(database, "SELECT capacity FROM context_turns WHERE rollout = ? AND turn_id = ?");
+        Bind(database, statement, position.Key, turn);
+        return ReadRow(statement) ? sqlite3_column_int64(statement, 0) : null;
+    }
+
     internal IEnumerable<(long Line, int? WindowNumber)> Checkpoints()
     {
         using sqlite3_stmt statement = Prepare(database, """
@@ -159,7 +183,7 @@ internal sealed class HistoryIndex : IDisposable
     }
 
     internal IEnumerable<HistoryIndexLocation> Rows(long firstLine, long? lastLine, DateTimeOffset? since,
-        DateTimeOffset? until, bool reverse = false)
+        DateTimeOffset? until, bool reverse = false, string? itemId = null)
     {
         long last = Math.Min(lastLine ?? position.LastLine, position.LastLine);
         firstLine = Math.Max(1, firstLine);
@@ -179,8 +203,15 @@ internal sealed class HistoryIndex : IDisposable
             parameters.Add(Microseconds(stop));
         }
 
-        string index = parameters.Count > 3 && firstLine == 1 && last == position.LastLine
-            ? " INDEXED BY locations_time" : "";
+        string index = "";
+        if (itemId is not null)
+        {
+            filter += " AND r.item_id = ?";
+            parameters.Add(itemId);
+            index = " INDEXED BY locations_item";
+        }
+        else if (parameters.Count > 3 && firstLine == 1 && last == position.LastLine)
+            index = " INDEXED BY locations_time";
         string order = reverse ? "DESC" : "ASC";
         using sqlite3_stmt statement = Prepare(database, $"""
             SELECT r.line, r.offset, r.length, r.timestamp_us, s.cwd, s.active_turn, s.in_prefix
@@ -314,11 +345,15 @@ internal sealed class HistoryIndex : IDisposable
 
     private static IndexPosition? ReadPosition(SqliteConnection connection, string path)
     {
+        // A v1 file has no context row. Treat it as unindexed until its first v2 build.
         using sqlite3_stmt statement = Prepare(connection, """
             SELECT f.id, f.device, f.inode, f.size, f.mtime_ns, f.prefix, f.tail,
-                f.last_line, f.state_line, s.cwd, s.active_turn, s.in_prefix
+                f.last_line, f.state_line, s.cwd, s.active_turn, s.in_prefix,
+                c.window_id, c.initial_tokens, c.used_tokens, c.turn_id, c.recorded_at, t.capacity
             FROM rollout_files AS f
             JOIN annotation_states AS s ON s.rollout = f.id AND s.line = f.state_line
+            JOIN context_usage AS c ON c.rollout = f.id
+            LEFT JOIN context_turns AS t ON t.rollout = f.id AND t.turn_id = c.turn_id
             WHERE f.path = ?
             """);
         Bind(connection, statement, path);
@@ -330,8 +365,17 @@ internal sealed class HistoryIndex : IDisposable
             sqlite3_column_blob(statement, 5).ToArray(), sqlite3_column_blob(statement, 6).ToArray());
         long line = sqlite3_column_int64(statement, 7);
         long stateLine = sqlite3_column_int64(statement, 8);
+        var context = new ContextUsage(Guid.TryParse(OptionalText(statement, 12), out var window) ? window : null)
+        {
+            Initial = OptionalCount(statement, 13),
+            Used = OptionalCount(statement, 14),
+            Turn = OptionalText(statement, 15),
+            Timestamp = OptionalText(statement, 16),
+        };
+        if (context.Turn is { } turn && OptionalCount(statement, 17) is long capacity && capacity > 0)
+            context.Capacities[turn] = capacity;
         return seal.Size > 0 && line > 0 && stateLine >= 0 && stateLine <= line
-            ? new IndexPosition(sqlite3_column_int64(statement, 0), seal, line, stateLine, ReadState(statement, 9))
+            ? new IndexPosition(sqlite3_column_int64(statement, 0), seal, line, stateLine, ReadState(statement, 9), context)
             : null;
     }
 
@@ -340,6 +384,9 @@ internal sealed class HistoryIndex : IDisposable
 
     private static string? OptionalText(sqlite3_stmt statement, int index) =>
         sqlite3_column_type(statement, index) == SQLITE_NULL ? null : sqlite3_column_text(statement, index).utf8_to_string();
+
+    private static long? OptionalCount(sqlite3_stmt statement, int index) =>
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? null : sqlite3_column_int64(statement, index);
 
     private static void Refresh(SqliteConnection connection, string path, string owner, string sourcePath, FileStream source,
         JsonElement header,
@@ -370,19 +417,24 @@ internal sealed class HistoryIndex : IDisposable
                 previous.Seal.Size, previous.State);
         }
 
-        using sqlite3_stmt insertLocation = Prepare(connection, "INSERT INTO record_locations VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-        foreach (HistoryIndexedRecord record in scan(source, line, offset, seal.Size, state))
+        var context = previous?.Context ?? new ContextUsage(WindowIds.Read(header.Get("context_window"), "window_id"));
+        using sqlite3_stmt insertLocation = Prepare(connection, "INSERT INTO record_locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        foreach (var (row, next) in scan(source, line, offset, seal.Size, state))
         {
-            if (record.Line <= line || record.Offset < offset || record.Length <= 0 || record.Length > seal.Size - record.Offset)
+            if (row.Line <= line || row.Offset < offset || row.NextOffset <= row.Offset || row.NextOffset > seal.Size)
                 throw new HistoryIndexUnavailable("Rollout changed during indexing.");
-            Execute(connection, insertLocation, key, record.Line, record.Offset, record.Length,
-                TimestampMicroseconds(record.Timestamp), record.Checkpoint ? 1 : 0,
-                record.Checkpoint ? record.WindowNumber?.ToString(CultureInfo.InvariantCulture) : null, stateLine);
-            line = record.Line;
-            offset = record.Offset + record.Length;
-            if (state != record.Next)
+            context.Add(row);
+            bool checkpoint = row.Type == "compacted";
+            long? number = checkpoint ? HistoryWire.Integer(row.Payload, "window_number") : null;
+            Execute(connection, insertLocation, key, row.Line, row.Offset, row.NextOffset - row.Offset,
+                TimestampMicroseconds(row.Timestamp), checkpoint ? 1 : 0,
+                number is >= 0 and <= int.MaxValue ? number.Value.ToString(CultureInfo.InvariantCulture) : null,
+                stateLine, RecordProjection.IndexedItemId(row));
+            line = row.Line;
+            offset = row.NextOffset;
+            if (state != next)
             {
-                state = record.Next;
+                state = next;
                 stateLine = line;
                 InsertState(connection, insertState, key, stateLine, state);
             }
@@ -390,6 +442,12 @@ internal sealed class HistoryIndex : IDisposable
         line += CountBlankLines(source, offset, seal.Size);
         if (!MatchesPrefix(sourcePath, source, seal))
             throw new HistoryIndexUnavailable("Rollout changed during indexing.");
+        // Keep earlier turn capacities for delayed usage records and resets inside a turn.
+        using sqlite3_stmt saveTurn = Prepare(connection, "INSERT OR REPLACE INTO context_turns VALUES (?, ?, ?)");
+        foreach (var (turn, capacity) in context.Capacities)
+            Execute(connection, saveTurn, key, turn, capacity);
+        Execute(connection, "INSERT OR REPLACE INTO context_usage VALUES (?, ?, ?, ?, ?, ?)",
+            key, context.WindowId?.ToString("D"), context.Initial, context.Used, context.Turn, context.Timestamp);
         Execute(connection, """
             UPDATE rollout_files SET size = ?, mtime_ns = ?, prefix = ?, tail = ?, last_line = ?, state_line = ? WHERE id = ?
             """, seal.Size, seal.Modified, seal.Prefix, seal.Tail, line, stateLine, key);
@@ -434,14 +492,20 @@ internal sealed class HistoryIndex : IDisposable
             SqliteException.ThrowExceptionForRC(sqlite3_busy_timeout(connection.Handle!, BusyTimeoutMilliseconds), connection.Handle);
             Run(connection, "PRAGMA foreign_keys = ON");
             int version = ReadVersion(connection);
-            if (version == 0 && build)
+            if (version is 0 or 1 && build)
             {
-                Run(connection, "PRAGMA journal_mode = WAL");
+                if (version == 0)
+                    Run(connection, "PRAGMA journal_mode = WAL");
                 Run(connection, "BEGIN IMMEDIATE");
                 version = ReadVersion(connection);
                 if (version == 0)
                 {
                     Run(connection, SchemaV1);
+                    version = 1;
+                }
+                if (version == 1)
+                {
+                    Run(connection, SchemaV2);
                     version = Version;
                 }
                 Run(connection, "COMMIT");
@@ -514,7 +578,7 @@ internal sealed class HistoryIndex : IDisposable
         }
     }
 
-    // The Desktop panel also opens this database through Python.
+    // The panel also opens this database for deleted-thread cleanup.
     private const string SchemaV1 = """
         CREATE TABLE rollout_files (
             id INTEGER PRIMARY KEY,
@@ -552,6 +616,22 @@ internal sealed class HistoryIndex : IDisposable
         CREATE INDEX locations_time ON record_locations (rollout, timestamp_us, line) WHERE timestamp_us IS NOT NULL;
         CREATE INDEX locations_checkpoints ON record_locations (rollout, line) WHERE is_checkpoint = 1;
         PRAGMA user_version = 1;
+        """;
+
+    private const string SchemaV2 = """
+        ALTER TABLE record_locations ADD COLUMN item_id TEXT;
+        CREATE INDEX locations_item ON record_locations (rollout, item_id, line) WHERE item_id IS NOT NULL;
+        CREATE TABLE context_usage (
+            rollout INTEGER PRIMARY KEY REFERENCES rollout_files (id) ON DELETE CASCADE,
+            window_id TEXT, initial_tokens INTEGER, used_tokens INTEGER, turn_id TEXT, recorded_at TEXT
+        );
+        CREATE TABLE context_turns (
+            rollout INTEGER NOT NULL REFERENCES rollout_files (id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL,
+            capacity INTEGER NOT NULL,
+            PRIMARY KEY (rollout, turn_id)
+        ) WITHOUT ROWID;
+        PRAGMA user_version = 2;
         """;
 
     // BLAKE2b-128 seals keep byte-for-byte parity with the index written by the Python reader.

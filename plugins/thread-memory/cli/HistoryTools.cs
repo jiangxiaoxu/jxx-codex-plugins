@@ -21,6 +21,9 @@ internal static partial class HistoryTools
 
     private readonly record struct ToolRecord(string Type, JsonElement Item, string[] Fields);
 
+    internal static bool IsTool(HistoryRow row) =>
+        Select(row, output: false) is not null || Select(row, output: true) is not null;
+
     internal static JsonObject? Describe(HistoryRow row)
     {
         var input = Select(row, output: false);
@@ -51,7 +54,7 @@ internal static partial class HistoryTools
             ("tool_namespace", tool.Text("namespace")),
             ("tool_status", item.Text("status")),
         })
-            if (value is not null && MetadataLabel().IsMatch(value))
+            if (value is not null && IsMetadataLabel(value))
                 metadata[field] = value;
         if (item.Get("success") is { ValueKind: JsonValueKind.True or JsonValueKind.False } success)
             metadata["success"] = success.GetBoolean();
@@ -81,6 +84,8 @@ internal static partial class HistoryTools
 
     [GeneratedRegex(@"\A[a-zA-Z0-9_.:/+@-]{1,256}\z", RegexOptions.CultureInvariant)]
     private static partial Regex MetadataLabel();
+
+    internal static bool IsMetadataLabel(string value) => MetadataLabel().IsMatch(value);
 
     private static ToolRecord? Select(HistoryRow row, bool output)
     {
@@ -441,7 +446,7 @@ internal static partial class HistoryTools
                 calls.Clear();
                 return null;
             }
-            if (row.Payload.Text("call_id") is not { } call || !MetadataLabel().IsMatch(call))
+            if (row.Payload.Text("call_id") is not { } call || !IsMetadataLabel(call))
                 return null;
             var key = (family, call);
             JsonElement payload = row.Payload;
@@ -451,7 +456,7 @@ internal static partial class HistoryTools
             {
                 toolName ??= KnownName(row.ItemType);
                 calls[key] = !calls.ContainsKey(key) && toolName is not null &&
-                    MetadataLabel().IsMatch(toolName) &&
+                    IsMetadataLabel(toolName) &&
                     payload.Get("namespace").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String
                     ? (toolName, space) : null;
             }

@@ -288,7 +288,7 @@ internal static class PanelCleanup
         {
             using var command = database.CreateCommand();
             command.CommandText = "PRAGMA user_version";
-            if (!Equals(command.ExecuteScalar(), 1L))
+            if (command.ExecuteScalar() is not (1L or 2L))
                 throw new InvalidDataException("Unsupported rollout index schema.");
             if (mode == SqliteOpenMode.ReadWrite)
             {

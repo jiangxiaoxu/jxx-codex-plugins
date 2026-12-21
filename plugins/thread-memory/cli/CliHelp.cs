@@ -11,9 +11,11 @@ internal static class CliHelp
             Usage: Thread-Memory COMMAND [OPTIONS]
 
             Quick start:
+              Resume a checkpoint  Thread-Memory memory overview
               Find topic note IDs  Thread-Memory memory topics
               Read the main note   Thread-Memory memory read --note main
               Read a topic note    Thread-Memory memory read --note ID
+              Read several notes   Thread-Memory memory read --note ID --note OTHER_ID
               Estimate usage       Thread-Memory context
               See recent chat      Thread-Memory transcript --last 6
               Find chat text       Thread-Memory transcript "phrase" --role user --last 6
@@ -36,7 +38,7 @@ internal static class CliHelp
             Run Thread-Memory COMMAND --help for inputs, output, and an example.
             Use each option once unless its help allows repetition.
             Use --thread UUID (default: CODEX_THREAD_ID). Rollout queries also accept --rollout PATH.
-            Rollout queries default to JSON. Memory topics and memory read return Markdown.
+            Rollout queries default to JSON. Memory overview, topics, and read return Markdown.
             Errors go to stderr. Check the CLI exit code before parsing stdout.
             """).ToString();
     }
@@ -53,14 +55,21 @@ internal static class CliHelp
     {
         string usage = action switch
         {
-            null => "{topics|read|write|delete}",
-            "read" or "write" => $"{action} --note ID",
+            null => "{overview|topics|read|write|delete}",
+            "read" => "read --note ID [--note ID ...]",
+            "write" => "write --note ID",
             "delete" => "delete ID",
             _ => action,
         };
         string noteLimit = Program.MaxNoteBytes.ToString("N0", CultureInfo.InvariantCulture);
         var (details, example) = action switch
         {
+            "overview" => ("""
+                Show the topic directory followed by a blank line and the saved main note.
+                If no main note has been saved, only the directory appears.
+                If either read fails, keep the other result on stdout, report errors on stderr, and exit 1.
+                Use memory read --note ID to open a topic from the directory.
+                """, "Thread-Memory memory overview\n         Thread-Memory memory overview --parent"),
             "topics" => ($"""
                 List the selected thread's topic IDs and descriptions in a Markdown list on stdout.
                 Find relevant topics by description. Open each with Thread-Memory memory read --note ID.
@@ -70,14 +79,18 @@ internal static class CliHelp
                 An empty directory displays No topic notes. Read the main note with memory read --note main.
                 """, "Thread-Memory memory topics\n         Thread-Memory memory topics --parent"),
             "read" => ($"""
-                Write only the saved UTF-8 Markdown to stdout, without adding a newline.
+                With one --note ID, write the saved UTF-8 Markdown to stdout without adding a newline.
+                With --note main alone, a known thread with no main note returns empty stdout and exit code 0.
+                Repeat --note ID to read several notes in order, including repeated IDs. In this case
+                each successful read starts with ## Note `ID` and a blank line, even when main is empty.
+                If any read fails, the CLI keeps other results on stdout, reports errors on stderr, and exits 1.
                 Notes over {Program.NoteNoticeThresholdKiB} KiB report required compaction on stderr, marked urgent above {Program.NoteUrgentThresholdKiB} KiB.
                 A successful read exits 0.
-                With --note main, a known thread with no main note returns empty stdout and exit code 0.
                 Find topic IDs and descriptions with memory topics. An unknown topic ID fails with note_not_found.
-                Capture a successful topic read as $topicLines. To view only the body,
+                Capture a successful single-topic read as $topicLines. To view only the body,
                 use $topicLines | Select-Object -Skip 3. Keep the three-line header when writing.
                 """, "Thread-Memory memory read --note main\n         Thread-Memory memory read --note output-layout" +
+                    "\n         Thread-Memory memory read --note main --note output-layout" +
                     "\n         Thread-Memory memory read --parent --note ID" +
                     "\n         Thread-Memory memory read --note ID | Select-String '^##[ \\t]+'  # List level-two headings (PowerShell)"),
             "write" => ($"""
@@ -110,8 +123,9 @@ internal static class CliHelp
                 An unknown topic ID fails with note_not_found. Writing the same ID creates a new topic.
                 """, "Thread-Memory memory delete output-layout"),
             _ => ("""
+                overview  Show the topic directory and main note together.
                 topics    List the selected thread's other notes (topic notes) with IDs and descriptions.
-                read      Read the note selected by --note ID.
+                read      Read one or more notes in order. Repeat --note ID for more notes.
                 write     Create or replace the note selected by --note ID. Oversized input is rejected.
                 delete    Archive a topic by ID and remove it from current notes.
 
@@ -119,13 +133,13 @@ internal static class CliHelp
                 description from memory topics. Open it with memory read --note ID before replacing
                 its full Markdown with memory write --note ID using the same ID.
                 Run Thread-Memory memory ACTION --help for details.
-                """, "Thread-Memory memory topics\n         Thread-Memory memory read --note main\n         Thread-Memory memory read --note ID"),
+                """, "Thread-Memory memory overview\n         Thread-Memory memory topics\n         Thread-Memory memory read --note main\n         Thread-Memory memory read --note ID"),
         };
         string noteOption = action is "read" or "write"
             ? "  --note ID          Required. Use main for the main note, or a topic ID.\n" : "";
-        string parentOption = action is null or "topics" or "read"
+        string parentOption = action is null or "overview" or "topics" or "read"
             ? "  --parent           As a subagent, read the latest notes of your direct parent.\n" +
-              "                     Only for topics and read. Omit --thread.\n" : "";
+              "                     Only for overview, topics, and read. Omit --thread.\n" : "";
         return $"""
             Usage: Thread-Memory memory {usage} [OPTIONS]
 
@@ -138,7 +152,7 @@ internal static class CliHelp
             {parentOption}  --codex-home PATH  Select the Codex home (default: CODEX_HOME or ~/.codex).
               --help, -h         Show this help.
 
-            Use each selector option at most once. Errors are plain text on stderr.
+            Use each option once unless listed as repeatable. Errors are plain text on stderr.
             A closed output pipe exits quietly with code 141.
             """;
     }

@@ -1,6 +1,6 @@
 # Thread Memory notes
 
-[PowerShell setup](#powershell-setup) | [Maintain topic notes](#maintain-topic-notes) | [Read part of a thread note](#read-part-of-a-thread-note)
+[PowerShell setup](#powershell-setup) | [Read notes together](#read-notes-together) | [Maintain topic notes](#maintain-topic-notes) | [Read part of a thread note](#read-part-of-a-thread-note)
 
 ## PowerShell setup
 
@@ -12,12 +12,24 @@ $PSNativeCommandUseErrorActionPreference = $true
 $ErrorActionPreference = 'Stop'
 ```
 
-In a subagent, `--parent` selects the thread that spawned you, including when that thread is itself a subagent. Each call reads the latest saved data. Use this selector only for `topics` and `read`. Leave it out of `$target` when working on your own notes.
+## Read notes together
+
+Use `memory overview` for the topic directory and main note. If you know the IDs, read just the notes you need in one call. Replace the sample IDs with your own.
 
 ```powershell
-& $cli memory topics --parent
-& $cli memory read --parent --note main
-& $cli memory read --parent --note '<topic-id>'
+& $cli memory overview @target
+& $cli memory read @target --note release --note packaging
+```
+
+One `--note` returns the saved Markdown unchanged. Multiple selectors return a labeled section for each successful read in request order. You can include `--note main`. For edits, read a single note so that the output contains only its saved text.
+
+If part of an overview or a batch read fails, the CLI keeps the available results on stdout, reports failures on stderr, and exits `1`. Check the errors before treating an absent note as empty.
+
+In a subagent, `--parent` selects the thread that spawned you, including when that thread is itself a subagent. Each call reads the latest saved data. Use this selector only for `overview`, `topics`, and `read`. Leave it out of `$target` when working on your own notes.
+
+```powershell
+& $cli memory overview --parent
+& $cli memory read --parent --note release --note packaging
 ```
 
 To read a specific thread, replace `--parent` with `--thread UUID`. In a nested subagent, `$env:CODEX_SESSION_ID` identifies the root, which can differ from the direct parent.
@@ -26,11 +38,11 @@ To read a specific thread, replace `--parent` with `--thread UUID`. In a nested 
 
 Complete the [PowerShell setup](#powershell-setup) before running the examples.
 
-Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Both `memory read` and `memory write` require `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
+Use `--note main` for the main note and `--note ID` for durable details about a recurring subject. Each `memory write` requires exactly one `--note`. To update a topic, [read its body and write back the complete note](#inspect-a-topic-body) with the same ID, thread, and Codex home.
 
 A release handoff can point to its source with `Recheck the Native AOT commands in doc/thread-memory.md under Build and validate.`
 
-List the current topics to find a match. For a new topic, choose an unused ID. `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. Topic IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
+Use the directory from `memory overview` or list the current topics below. For a new topic, choose an unused ID. `memory write` replaces the note at an existing ID. The ID `main` is reserved for the main note. Topic IDs use up to 64 lowercase ASCII letters, digits, or hyphens and start and end with a letter or digit.
 
 ```powershell
 & $cli memory topics @target
@@ -56,7 +68,7 @@ Keep ordinary output in the root folder. Record any change to this rule here.
 & $cli memory read @target --note $newId
 ```
 
-A successful write returns a receipt on stdout with the note ID and stored size in KiB. A successful read returns the complete stored Markdown on stdout, including the topic header. Reading an unsaved main note succeeds with empty stdout. A missing topic fails with `note_not_found`.
+A successful write returns a receipt on stdout with the note ID and stored size in KiB. Reading one topic returns the complete stored Markdown on stdout, including the topic header. Reading an unsaved main note alone succeeds with empty stdout. A missing topic fails with `note_not_found`.
 
 Successful reads and writes exit `0`. A note above 20 KiB of UTF-8 Markdown triggers `note_size` on stderr. For notes you are maintaining, condense and save when warned. Finish that compaction before continuing the task if the warning is urgent (above 26 KiB). `memory topics` and successful topic writes also report the topic ID on stderr when its decoded description exceeds 120 Unicode code points. Writes still save the full description. With no warnings, `memory topics` leaves stderr empty. Keep the streams separate when capturing stdout. In PowerShell, `2>&1` merges them.
 
