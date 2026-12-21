@@ -64,9 +64,8 @@ internal static class UsageHook
             || !ClaimReport(options.Home, thread, window, initial, used))
             return null;
 
-        long remaining = Math.Max(0, capacity - used);
         return FormattableString.Invariant(
-            $"<context_window_usage>Estimated usage: {used:N0} / {capacity:N0} tokens ({100m * used / capacity:F1}% used). {remaining:N0} tokens remaining.</context_window_usage>");
+            $"<context_window_usage>Estimated usage: {used:N0} / {capacity:N0} tokens ({100m * used / capacity:F1}% used).</context_window_usage>");
     }
 
     private static bool ClaimReport(string home, Guid thread, Guid window, long initial, long used)
