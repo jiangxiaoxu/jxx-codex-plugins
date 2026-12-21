@@ -210,8 +210,7 @@
     #hook-options .actions { margin-block: 12px; }
     #approve-hook { background: var(--ink); color: var(--base); }
     #approve-hook:enabled:hover { background: color-mix(in srgb, var(--ink) 86%, var(--base)); }
-    .hook-preference { display: flex; align-items: baseline; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
-    #auto-hook { margin: 0; accent-color: var(--focus-ring); }
+    #hook-source { border-top: 1px solid var(--line); padding-top: 12px; }
     #note-metadata {
       display: flex;
       flex-wrap: wrap;
@@ -346,7 +345,7 @@
 <body>
   <main data-view="directory">
     <header>
-      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.124</span></h1>
+      <h1>Thread Memory <span id="plugin-version" class="meta">v0.1.125</span></h1>
       <div class="actions">
         <button id="retry-connection" type="button" hidden>Retry connection</button>
         <button id="refresh" type="button" title="Refresh the directory and selected note" disabled>Refresh</button>
@@ -360,13 +359,7 @@
             <button id="approve-hook" type="button" hidden disabled></button>
             <button id="check-hook" type="button" disabled>Check again</button>
           </div>
-          <div class="hook-preference">
-            <input type="checkbox" id="auto-hook" aria-describedby="hook-source" disabled>
-            <div>
-              <label for="auto-hook">Automatically approve verified updates</label>
-              <p id="hook-source" class="meta">The panel checks now and on startup. After your first manual approval, it can approve this hook if the package matches the local copy from github.com/jiangxiaoxu/jxx-codex-plugins.</p>
-            </div>
-          </div>
+          <p id="hook-source" class="meta">When Codex starts the Thread Memory service, it checks this usage hook and automatically approves eligible versions that match the local marketplace copy from github.com/jiangxiaoxu/jxx-codex-plugins.</p>
         </section>
       </div>
       <button id="update" type="button" title="Update the jxx-codex-plugins marketplace and all configured plugins from it" disabled>Update</button>
@@ -641,34 +634,28 @@
     }
 
     function setPluginBusy(working) {
-      const auto = byId("auto-hook");
-      const state = byId("show-hook").dataset.state;
       byId("update").disabled = byId("check-hook").disabled = working;
       byId("approve-hook").disabled = working || !hookReviewId;
-      auto.disabled = working || auto.indeterminate || (!auto.checked && !["review", "trusted", "approved"].includes(state));
     }
 
     async function updateHook(args) {
       setPluginBusy(true);
       hookReviewId = null;
       if (args.action === "check") showHookStatus("checking", "Checking hook approval…");
-      else showHookStatus("saving", "Saving changes…");
+      else showHookStatus("saving", "Saving hook approval…");
       let result;
       try {
         result = await callTool("handoff_hook", args);
       } catch (error) {
         result = {status: "unavailable", message: error.message};
       }
-      const {status, version, review_id, auto_enabled} = result;
+      const {status, version, review_id} = result;
       showHookStatus(status, result.message);
       byId("hook-version").textContent = version ? "v" + version : "";
       if (status === "review" && version && review_id) hookReviewId = review_id;
       const approve = byId("approve-hook");
       approve.hidden = !hookReviewId;
       approve.textContent = hookReviewId ? "Approve v" + version : "";
-      const auto = byId("auto-hook");
-      auto.indeterminate = typeof auto_enabled !== "boolean";
-      auto.checked = auto_enabled === true;
       setPluginBusy(false);
     }
 
@@ -1461,7 +1448,6 @@
     byId("approve-hook").addEventListener("click", () => {
       if (hookReviewId) void updateHook({action: "approve", review_id: hookReviewId});
     });
-    byId("auto-hook").addEventListener("change", ({target}) => updateHook({action: "set_auto", enabled: target.checked}));
     byId("update").addEventListener("click", updateMarketplace);
     byId("refresh").addEventListener("click", () => {
       if (byId("refresh").getAttribute("aria-disabled") !== "true") void refresh();

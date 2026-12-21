@@ -21,11 +21,10 @@ internal static class Program
     [
         new("handoff_manager", "Thread Memory", "Browse current notes by main thread.", new(), []),
         new("handoff_hook", "Manage Thread Memory usage reports",
-            "Check the current usage hook, approve the reviewed version, or change verified update preferences.",
+            "Check the current usage hook or approve the reviewed version.",
             new()
             {
-                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("check", "approve", "set_auto") },
-                ["enabled"] = new JsonObject { ["type"] = "boolean" },
+                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("check", "approve") },
                 ["review_id"] = new JsonObject { ["type"] = "string" },
             }, ["action"]),
         new("handoff_update", "Update the JXX plugin marketplace",
@@ -82,6 +81,9 @@ internal static class Program
         var line = new ArrayBufferWriter<byte>();
         var outputLock = new Lock();
         Task operations = Task.CompletedTask;
+        Task? startup = null;
+        Task? firstCatalog = null;
+        bool negotiated = false;
 
         void Write(JsonObject reply)
         {
@@ -93,6 +95,15 @@ internal static class Program
                 output.WriteByte((byte)'\n');
                 output.Flush();
             }
+        }
+
+        // Desktop can release a short-lived discovery connection as soon as it
+        // receives the catalog. Give the check a bounded window without stalling
+        // the input loop, pings or note requests.
+        async Task WriteCatalog(Task check, JsonObject reply)
+        {
+            await Task.WhenAny(check, Task.Delay(TimeSpan.FromSeconds(2)));
+            Write(reply);
         }
 
         // Preserve the order of approval and update actions, but don't make a note
@@ -123,9 +134,21 @@ internal static class Program
                 value = input.ReadByte();
                 if (value is -1 or '\n')
                 {
-                    if ((value == '\n' || line.WrittenCount != 0) &&
-                        Respond(home, line.WrittenMemory, QueueOperation) is { } reply)
-                        Write(reply);
+                    if (value == '\n' || line.WrittenCount != 0)
+                    {
+                        var reply = Respond(home, line.WrittenMemory, QueueOperation, out var method);
+                        if (method == "initialize" && reply?["result"] is not null)
+                            negotiated = true;
+                        if (method == "notifications/initialized" && reply is null && negotiated && startup is null)
+                            startup = Task.Run(() => PanelHooks.CheckOnStartup(home, PluginDirectory));
+                        if (reply is not null)
+                        {
+                            if (method == "tools/list" && firstCatalog is null && startup is { IsCompleted: false })
+                                firstCatalog = WriteCatalog(startup, reply);
+                            else
+                                Write(reply);
+                        }
+                    }
                     line.Clear();
                 }
                 else
@@ -134,7 +157,8 @@ internal static class Program
                     line.Advance(1);
                 }
             } while (value != -1);
-            operations.GetAwaiter().GetResult();
+            Task.WhenAll(operations, startup ?? Task.CompletedTask, firstCatalog ?? Task.CompletedTask)
+                .GetAwaiter().GetResult();
             return 0;
         }
         catch (IOException)
@@ -143,8 +167,10 @@ internal static class Program
         }
     }
 
-    private static JsonObject? Respond(string home, ReadOnlyMemory<byte> raw, Action<JsonObject, JsonElement> queueOperation)
+    private static JsonObject? Respond(string home, ReadOnlyMemory<byte> raw,
+        Action<JsonObject, JsonElement> queueOperation, out string? method)
     {
+        method = null;
         var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = null };
         JsonDocument document;
         try
@@ -165,7 +191,7 @@ internal static class Program
             try
             {
                 if (request.ValueKind != JsonValueKind.Object || String(request, "jsonrpc") != "2.0" ||
-                    String(request, "method") is not { } method)
+                    (method = String(request, "method")) is null)
                     return RpcError(reply, -32600, "Invalid request.");
                 if (!request.TryGetProperty("id", out var id))
                     return null;

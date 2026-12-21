@@ -31,7 +31,8 @@ string snapshot = Path.Combine(checkout, "plugins", "thread-memory");
 string config = Path.Combine(home, "config.toml");
 string declaration = Hash('a');
 string marketConfig = $"[marketplaces.{market}]\nsource_type = \"git\"\nsource = \"{source}\"\n";
-string trustedConfig = marketConfig + $"[hooks.state.\"{key}\"]\ntrusted_hash = \"{declaration}\"\ntrusted_content_hash = \"{Hash('c')}\"\n";
+string enabledConfig = marketConfig + $"[plugins.\"{pluginId}\"]\nenabled = true\n";
+string trustedConfig = enabledConfig + $"[hooks.state.\"{key}\"]\ntrusted_hash = \"{declaration}\"\ntrusted_content_hash = \"{Hash('c')}\"\n";
 var hook = new JsonObject
 {
     ["key"] = key, ["pluginId"] = pluginId, ["source"] = "plugin", ["sourcePath"] = Path.GetFullPath(hooks, installed),
@@ -40,7 +41,10 @@ var hook = new JsonObject
     ["enabled"] = true, ["isManaged"] = false, ["trustStatus"] = "untrusted", ["currentHash"] = declaration + "/" + Hash('b'),
 };
 var check = new { action = "check" };
-int writes = 0, upgrades = 0, changeAfterLists = 0;
+int connections = 0, lists = 0, writes = 0, upgrades = 0, changeAfterLists = 0;
+TaskCompletionSource? startupStarted = null;
+var finishStartup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+int responsiveClients = 0;
 var upgradeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var finishUpgrade = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 string serverHome = home, writeStatus = "ok";
@@ -68,7 +72,13 @@ try
     Task service = Serve(listener, stop.Token);
     try
     {
+        await RunPanel();
+        File.WriteAllText(config, enabledConfig.Replace("enabled = true", "enabled = false"));
+        await RunPanel();
+        Check(connections == 0 && writes == 0, "Startup contacted the daemon without an enabled plugin.");
+        File.WriteAllText(config, marketConfig);
         await RunPanel(FirstApproval);
+        await VerifyStartup();
         await RunPanel(VerifyUpdates);
     }
     finally
@@ -92,12 +102,11 @@ finally
 
 async Task FirstApproval(Call call)
 {
-    await call(check, "review", auto: false);
+    await call(check, "review");
     foreach (object invalid in new object[] { new { action = "approve" }, new { action = "other" }, new { action = 1 },
-        new { action = "set_auto", enabled = "yes" }, new { action = "check", key = "other" } })
+        new { action = "set_auto", enabled = true }, new { action = "check", key = "other" } })
         await call(invalid, "error");
-    await call(check, "review", auto: false);
-    var review = await call(new { action = "set_auto", enabled = true }, "review", auto: true);
+    var review = await call(check, "review");
     var approve = Approve(review);
     await call(new { action = "approve", review_id = review["review_id"], currentHash = Hash('c') }, "error");
     hook["enabled"] = false;
@@ -109,21 +118,80 @@ async Task FirstApproval(Call call)
     approve = Approve(await call(check, "review"));
     hook["currentHash"] = declaration + "/" + Hash('c');
     await call(approve, "review");
-    await call(new { action = "set_auto", enabled = false }, "review", auto: false);
-    review = await call(check, "review", auto: false);
+    review = await call(check, "review");
     await call(Approve(review), "approved", write: true);
-    await call(check, "trusted", auto: false);
+    await call(check, "trusted");
+}
+
+async Task VerifyStartup()
+{
+    // Exercise MCP discovery without opening the app or creating a preference file.
+    hook["trustStatus"] = "untrusted";
+    int before = writes;
+    File.WriteAllText(config, enabledConfig + $"[hooks.state.\"{key}\"]\nenabled = false\n");
+    await RunPanel();
+    File.WriteAllText(config, enabledConfig);
+    hook["enabled"] = false;
+    await RunPanel();
+    hook["enabled"] = true;
+    hook["isManaged"] = true;
+    await RunPanel();
+    hook["isManaged"] = false;
+    hook["command"] = "other";
+    await RunPanel();
+    hook["command"] = command;
+    string snapshotHook = Path.Combine(snapshot, hooks);
+    File.AppendAllText(snapshotHook, " ");
+    await RunPanel();
+    File.Copy(Path.Combine(installed, hooks), snapshotHook, overwrite: true);
+    // An option invisible in hooks/list must still block first approval, even
+    // if the marketplace checkout contains the same unexpected declaration.
+    string installedHook = Path.Combine(installed, hooks);
+    var original = File.ReadAllBytes(installedHook);
+    var changed = ReadJson(installedHook);
+    changed["hooks"]!["PostToolUse"]![0]!["hooks"]![0]!["includeWorkspaceRoots"] = true;
+    File.WriteAllText(installedHook, changed.ToJsonString());
+    File.Copy(installedHook, snapshotHook, overwrite: true);
+    await RunPanel();
+    File.WriteAllBytes(installedHook, original);
+    File.WriteAllBytes(snapshotHook, original);
+    Check(writes == before, "Startup approved a disabled, managed, changed or mismatched hook.");
+
+    // A failed check must not suppress the next startup. Duplicate notifications must not retry it.
+    int previous = connections;
+    serverHome = checkout;
+    await RunPanel();
+    serverHome = home;
+    Check(connections == previous + 1 && writes == before, "Unexpected startup behavior after a daemon home mismatch.");
+    await RunPanel(expectApprovalAtDiscovery: true);
+    Check(writes == before + 1 && (string?)hook["trustStatus"] == "trusted",
+        "Startup did not approve the verified untrusted hook without a prior approval.");
+    Check(File.ReadAllText(config) == enabledConfig, "Startup edited config.toml directly.");
 
     // Model the previous version's native trust record and a changed bundle.
     hook["trustStatus"] = "modified";
     hook["currentHash"] = declaration + "/" + Hash('d');
+    await RunPanel();
+    Check(writes == before + 1, "A missing local approval for a modified hook is not a first install.");
+    File.WriteAllText(config, trustedConfig.Replace(declaration, Hash('f')));
+    await RunPanel();
+    Check(writes == before + 1, "Startup approved a changed declaration.");
     File.WriteAllText(config, trustedConfig);
-    await call(check, "review", auto: false);
-    await call(new { action = "set_auto", enabled = true }, "approved", auto: true, write: true);
+    previous = connections;
+    int priorLists = lists;
+    startupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    await Task.WhenAll(RunPanel(), RunPanel());
+    startupStarted = null;
+    Check(connections == previous + 1 && lists == priorLists + 3 && writes == before + 2
+        && (string?)hook["trustStatus"] == "trusted", "Expected a single verified and confirmed approval across MCP startups.");
+    Check(upgrades == 0 && File.ReadAllText(config) == trustedConfig, "Startup upgraded the marketplace or edited config.toml directly.");
+    Check(!File.Exists(Path.Combine(home, "state", "plugins", "thread-memory", "auto-approve-usage-hook")),
+        "Automatic approval created a preference file.");
 }
 
 async Task VerifyUpdates(Call call)
 {
+    await call(check, "trusted");
     hook["trustStatus"] = "modified";
     hook["currentHash"] = declaration + "/" + Hash('e');
     await call(new { marketplaceName = "other" }, "error", update: Update.Reject);
@@ -132,7 +200,7 @@ async Task VerifyUpdates(Call call)
     await call(new { }, "unavailable", update: Update.Send);
     partialUpgrade = false;
     hook["enabled"] = false;
-    await call(check, "disabled", auto: true);
+    await call(check, "disabled");
     hook["enabled"] = true;
     hook["isManaged"] = true;
     await call(check, "managed");
@@ -184,9 +252,8 @@ async Task VerifyUpdates(Call call)
     confirm = false;
     await call(check, "unavailable", write: true);
     confirm = true;
-    await call(check, "approved", auto: true, write: true);
+    await call(check, "approved", write: true);
     await call(check, "trusted");
-    await call(new { action = "set_auto", enabled = false }, "trusted", auto: false);
 
     // The marketplace may already have advanced while the new cache entry is still being populated.
     File.WriteAllText(snapshotManifest, File.ReadAllText(snapshotManifest).Replace(version, newer));
@@ -199,7 +266,7 @@ async Task VerifyUpdates(Call call)
         Check(result["message"]!.GetValue<string>().Contains(newer), $"Missing marketplace version: {result}");
 }
 
-async Task RunPanel(Func<Call, Task> verify)
+async Task RunPanel(Func<Call, Task>? verify = null, bool expectApprovalAtDiscovery = false)
 {
     var info = new ProcessStartInfo(Path.Combine(installed, panel))
     {
@@ -216,11 +283,33 @@ async Task RunPanel(Func<Call, Task> verify)
     try
     {
         await Request("initialize", new { protocolVersion = "2025-11-25" });
-        await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
-        await verify(Invoke);
+        const string initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
+        await process.StandardInput.WriteLineAsync(initialized);
+        if (verify != null || expectApprovalAtDiscovery)
+        {
+            // Desktop can release a discovery process immediately after receiving the catalog.
+            await Request("tools/list", new { }).WaitAsync(TimeSpan.FromSeconds(5));
+            if (expectApprovalAtDiscovery)
+                Check((string?)hook["trustStatus"] == "trusted", "Approval was unfinished when discovery returned.");
+            if (verify != null) await verify(Invoke);
+        }
+        else
+        {
+            await process.StandardInput.WriteLineAsync(initialized);
+            await process.StandardInput.FlushAsync(timeout.Token);
+            if (startupStarted != null)
+            {
+                // Hold hooks/list until both processes answer ping and return the catalog within a bounded time.
+                await startupStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Request("ping", new { }).WaitAsync(TimeSpan.FromSeconds(5));
+                await Request("tools/list", new { }).WaitAsync(TimeSpan.FromSeconds(5));
+                if (Interlocked.Increment(ref responsiveClients) == 2) finishStartup.TrySetResult();
+            }
+        }
         process.StandardInput.Close();
         await process.WaitForExitAsync(timeout.Token);
         Check(process.ExitCode == 0 && (await errors).Length == 0, $"Panel exited with errors: {await errors}");
+        Check((await process.StandardOutput.ReadToEndAsync()).Length == 0, "Unexpected MCP output after initialization.");
     }
     finally
     {
@@ -253,7 +342,7 @@ async Task RunPanel(Func<Call, Task> verify)
         return reply["result"]!;
     }
 
-    async Task<JsonNode> Invoke(object arguments, string status, bool? auto, bool write, Update update)
+    async Task<JsonNode> Invoke(object arguments, string status, bool write, Update update)
     {
         string before = File.ReadAllText(config);
         int expectedWrites = writes + (write ? 1 : 0);
@@ -263,7 +352,7 @@ async Task RunPanel(Func<Call, Task> verify)
         Check(File.ReadAllText(config) == before, "The panel must not edit config.toml directly.");
         var data = result["structuredContent"]!;
         string? actual = (bool?)result["isError"] == true ? "error" : (string?)data["status"];
-        Check(status == actual && (auto == null || (bool?)data["auto_enabled"] == auto)
+        Check(status == actual && (actual == "error" || data["auto_enabled"] == null)
             && writes == expectedWrites && upgrades == expectedUpgrades,
             $"Expected {status} ({expectedWrites} writes, {expectedUpgrades} upgrades) for {arguments}, got {result} ({writes}, {upgrades}).");
         if (actual is "review" or "trusted" or "approved")
@@ -280,6 +369,7 @@ object Respond(string method, JsonNode? parameters)
     {
         case "initialize": return new { codexHome = serverHome };
         case "hooks/list":
+            lists++;
             if (changeAfterLists > 0 && --changeAfterLists == 0) hook["currentHash"] = declaration + "/" + Hash('f');
             string cwd = (string)parameters!["cwds"]![0]!;
             Check(cwd == installed, $"Unexpected hook scope: {cwd}");
@@ -308,6 +398,7 @@ async Task Serve(Socket listener, CancellationToken token)
     while (!token.IsCancellationRequested)
     {
         using var client = await listener.AcceptAsync(token);
+        connections++;
         using var stream = new NetworkStream(client);
         using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
         string? nonce = null;
@@ -332,6 +423,8 @@ async Task Serve(Socket listener, CancellationToken token)
                 if (method == "initialized") { initialized = true; continue; }
                 Check(method == "initialize" || initialized, "Missing app-server initialization.");
                 var reply = new { id = request["id"], result = Respond(method, request["params"]) };
+                if (method == "hooks/list" && startupStarted?.TrySetResult() == true)
+                    await finishStartup.Task.WaitAsync(token);
                 if (method == "marketplace/upgrade" && upgradeStarted.TrySetResult())
                     await finishUpgrade.Task.WaitAsync(token);
                 await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(reply), WebSocketMessageType.Text, true, token);
@@ -356,4 +449,4 @@ static void Check(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 enum Update { None, Reject, Send }
-delegate Task<JsonNode> Call(object arguments, string status, bool? auto = null, bool write = false, Update update = Update.None);
+delegate Task<JsonNode> Call(object arguments, string status, bool write = false, Update update = Update.None);
