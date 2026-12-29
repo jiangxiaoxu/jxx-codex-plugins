@@ -1,13 +1,13 @@
 {
   "name": "thread-error-recovery",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "mcpServers": "./.mcp.json",
-  "description": "Recover from errors and resume work.",
+  "description": "Recover and resume main Codex threads after errors.",
   "author": { "name": "jiangxiaoxu" },
   "interface": {
     "displayName": "Thread Error Recovery",
-    "shortDescription": "Recover from errors and resume work.",
-    "longDescription": "Recover from errors and resume work.",
+    "shortDescription": "Recover and resume main Codex threads after errors.",
+    "longDescription": "Install the Thread Memory plugin first. When a main Codex thread encounters an error, Thread Error Recovery restores its context and resumes work in that thread.",
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "composerIcon": "./assets/thread-error-recovery-icon.png",
