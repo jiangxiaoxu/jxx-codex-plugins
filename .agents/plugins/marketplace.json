@@ -54,10 +54,10 @@
       "category": "Productivity"
     },
     {
-      "name": "thread-alerts",
+      "name": "thread-error-recovery",
       "source": {
         "source": "local",
-        "path": "./plugins/thread-alerts"
+        "path": "./plugins/thread-error-recovery"
       },
       "policy": {
         "installation": "AVAILABLE",

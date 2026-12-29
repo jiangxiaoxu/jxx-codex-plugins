@@ -76,7 +76,7 @@ class State:
         except FileNotFoundError:
             return cls()
         except (ValueError, RecursionError):
-            print("thread-alerts: invalid watcher state", file=sys.stderr)
+            print("thread-error-recovery: invalid watcher state", file=sys.stderr)
             return cls()
 
         state = cls()

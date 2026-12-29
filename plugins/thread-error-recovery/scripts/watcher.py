@@ -50,7 +50,7 @@ def has_user_request(turn: dict) -> bool:
 class Watcher:
     def __init__(self, home: Path, session_id: int):
         self.home = home
-        self.path = home / "state" / "plugins" / "thread-alerts" / f"watcher-{session_id}.json"
+        self.path = home / "state" / "plugins" / "thread-error-recovery" / f"watcher-{session_id}.json"
         self.handled: set[tuple[str, str]] = set()
 
     def run(self, stop: Event, connected: Daemon | None = None) -> None:
@@ -76,7 +76,7 @@ class Watcher:
                 if not stop.is_set():
                     raise
             except Exception as error:
-                print(f"thread-alerts: disconnected ({type(error).__name__})", file=sys.stderr)
+                print(f"thread-error-recovery: disconnected ({type(error).__name__})", file=sys.stderr)
             finally:
                 server.close()
             if stop.wait(3):

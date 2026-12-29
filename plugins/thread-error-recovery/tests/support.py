@@ -87,7 +87,7 @@ class Harness(unittest.TestCase):
 
     def start(self, root: Path, cwd: Path | None = None) -> subprocess.Popen:
         manifest = json.loads((root / MANIFEST).read_bytes())
-        entry = json.loads((root / manifest["mcpServers"]).read_bytes())["mcpServers"]["thread-alerts"]
+        entry = json.loads((root / manifest["mcpServers"]).read_bytes())["mcpServers"]["thread-error-recovery"]
         args = entry["args"]
         if cwd is not None:
             args[-1] = str(root / args[-1])
@@ -100,7 +100,7 @@ class Harness(unittest.TestCase):
         ))
         self.addCleanup(process.kill)
         init = self.mcp(process, "initialize", {"protocolVersion": "2025-11-25"})
-        self.assertEqual(init["serverInfo"]["name"], "thread-alerts")
+        self.assertEqual(init["serverInfo"]["name"], "thread-error-recovery")
         self.assertEqual(init["serverInfo"]["version"], manifest["version"])
         print('{"jsonrpc":"2.0","method":"notifications/initialized"}', file=process.stdin, flush=True)
         return process

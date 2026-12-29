@@ -10,7 +10,7 @@ This repository is a local Codex plugin marketplace. It has no root-level packag
 | `context-window-rollover-reminder` | `plugins/context-window-rollover-reminder/hooks/`, `skills/`, `scripts/`, and `tests/` | Run Python unittest discovery, the audit skill validator, and the plugin manifest validator. |
 | `subagent-reasoning-cap` | `plugins/subagent-reasoning-cap/src/` and `hooks/` | Build the Windows x64 Native AOT executable, verify hook stdin/stdout, and validate the plugin manifest. |
 | `thread-memory` | `plugins/thread-memory/src/`, `cli/`, `hooks/`, `imaging/`, `panel/`, and `skills/thread-memory/` | Package the Windows x64 Native AOT binaries, run the C# verification scripts, and validate the skill and plugin manifest. |
-| `thread-alerts` | `plugins/thread-alerts/scripts/`, `.mcp.json`, and `tests/` | Run the isolated Python daemon tests and validate the manifest. |
+| `thread-error-recovery` | `plugins/thread-error-recovery/scripts/`, `.mcp.json`, and `tests/` | Run the isolated Python daemon tests and validate the manifest. |
 
 For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, marketplace entry, and root README inventory aligned when plugin identity, placement, or availability changes.
 
@@ -22,7 +22,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Plugin identity, metadata, or marketplace inventory | Plugin manifest, `.agents/plugins/marketplace.json`, root README, and repository inventory. |
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
 | `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
-| Main thread error detection and task recovery | Thread Alerts MCP lifecycle in `scripts/main.py`, version handoff in `scripts/ownership.py`, local app-server connection in `scripts/daemon.py`, and turn checks in `scripts/watcher.py`. |
+| Main thread error detection and task recovery | Thread Error Recovery MCP lifecycle in `scripts/main.py`, version handoff in `scripts/ownership.py`, local app-server connection in `scripts/daemon.py`, and turn checks in `scripts/watcher.py`. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |
 | Thread Memory context usage reports | `plugins/thread-memory/hooks/hooks.json`, `cli/UsageHook.cs`, `cli/HistoryTokens.cs`, and `tests/verify-hook.cs`. |
 | Thread Memory startup checks, hook approval and marketplace updates | `plugins/thread-memory/panel/Program.cs`, `PanelHooks.cs`, `PanelUpdates.cs`, `LocalAppServer.cs`, `MarketplaceRelease.cs`, and `tests/verify-panel-hook.cs`. |
@@ -68,13 +68,13 @@ npm test
 npm pack --dry-run --json
 ```
 
-### `thread-alerts`
+### `thread-error-recovery`
 
-Thread Alerts uses the Windows x64 Python 3.11+ standard library. The MCP host needs `python` on PATH. Run the tests from the repository root. They use temporary Codex homes and a simulated daemon. Cooperative handoff requires version 0.1.2 or newer on both sides. Earlier processes keep ownership until they exit.
+Install `thread-memory` before installing `thread-error-recovery`. Thread Error Recovery uses the Windows x64 Python 3.11+ standard library. The MCP host needs `python` on PATH. Run the tests from the repository root. They use temporary Codex homes and a simulated daemon. Cooperative handoff requires version 0.1.2 or newer on both sides. Earlier processes keep ownership until they exit.
 
 ```text
-python -B -m unittest discover -s plugins/thread-alerts/tests -p "test_*.py"
-python <plugin-creator>/scripts/validate_plugin.py plugins/thread-alerts
+python -B -m unittest discover -s plugins/thread-error-recovery/tests -p "test_*.py"
+python <plugin-creator>/scripts/validate_plugin.py plugins/thread-error-recovery
 ```
 
 ### `thread-memory`

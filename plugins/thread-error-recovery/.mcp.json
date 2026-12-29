@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "thread-alerts": {
+    "thread-error-recovery": {
       "type": "stdio",
       "command": "python",
       "args": ["-B", "-E", "-s", "./scripts/main.py"],

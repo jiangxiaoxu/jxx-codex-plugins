@@ -83,9 +83,7 @@ def coordinate(home: Path, version: str, closed: threading.Event):
         raise ValueError("Expected numeric major.minor.patch")
     session = win.DWORD()
     _checked(_session(_pid(), ct.byref(session)))
-    # Keep the original mutex name so earlier, non-cooperative releases
-    # cannot run a second listener while this process owns the daemon.
-    name = "Local\\CodexThreadAlerts-" + hashlib.sha256(str(home).upper().encode()).hexdigest().upper()
+    name = "Local\\CodexThreadErrorRecovery-" + hashlib.sha256(str(home).upper().encode()).hexdigest().upper()
     with ExitStack() as stack:
         def hold(handle):
             stack.callback(_close, _checked(handle))
@@ -123,7 +121,7 @@ def coordinate(home: Path, version: str, closed: threading.Event):
                                 break
                     except Exception as error:
                         if not closed.is_set():
-                            print(f"thread-alerts: upgrade deferred ({type(error).__name__})", file=sys.stderr)
+                            print(f"thread-error-recovery: upgrade deferred ({type(error).__name__})", file=sys.stderr)
                         delay = 3
                     finally:
                         if not acquired:

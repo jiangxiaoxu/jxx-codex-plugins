@@ -106,7 +106,7 @@ class Daemon:
                 raise ctypes.WinError(error)
         self._upgrade(deadline)
         server = self._request("initialize", {
-            "clientInfo": {"name": "thread_alerts", "version": "1"},
+            "clientInfo": {"name": "thread_error_recovery", "version": "1"},
             "capabilities": {"experimentalApi": True},
         }, deadline)
         home = server.get("codexHome")

@@ -1,4 +1,4 @@
-"""Thread Alerts stdio MCP entrypoint. No model tools are exposed."""
+"""Thread Error Recovery stdio MCP entrypoint. No model tools are exposed."""
 
 import json
 import os
@@ -38,7 +38,7 @@ def serve(version: str, initialized: threading.Event, closed: threading.Event):
                     reply["result"] = {
                         "protocolVersion": protocol if isinstance(protocol, str) and protocol in PROTOCOLS else "2025-11-25",
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "thread-alerts", "version": version},
+                        "serverInfo": {"name": "thread-error-recovery", "version": version},
                     }
                     negotiated = True
                 elif method == "tools/list":
