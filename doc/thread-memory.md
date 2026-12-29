@@ -114,7 +114,7 @@ Forked main threads show their own subagents by default. Enable **Include inheri
 
 The local stdio server's `handoff_manager` tool opens `ui://thread-memory/notes` as a global MCP Apps entrypoint. The panel bundles `handoffs.html` and the sidebar icon `thread-memory-entrypoint.png` in `panel/assets/`, separate from the Skill. The plugin list uses `assets/thread-memory-icon.png`. [Server implementation](../plugins/thread-memory/panel/Program.cs) · [Shared Codex MCP Apps guide](codex-mcp-apps.md)
 
-The server declares MCP 2026-07-28 in [the stdio configuration](../plugins/thread-memory/.mcp.json). Compatible Codex sessions can share one connection when their launch settings and runtime context match. The server also accepts the legacy initialization handshake. All panel tools remain app-only. Different hosts or launch settings can still create separate processes.
+The server declares MCP 2026-07-28 in [the stdio configuration](../plugins/thread-memory/.mcp.json). Compatible Codex sessions can share one connection when their launch settings and runtime context match. The server also accepts the legacy initialization handshake. All panel tools remain app-only. For multiple panel processes, see [Windows process diagnostics](codex-mcp-apps.md#diagnose-process-growth-on-windows).
 
 The panel follows the Codex Desktop theme, including live theme and accent changes. It uses the browser's color scheme when the host omits its theme. The packaged panel HTML includes the version beside the title on first load.
 

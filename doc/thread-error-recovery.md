@@ -6,7 +6,7 @@ Install **Thread Memory** first. On Windows x64, open **Thread Error Recovery** 
 
 ## Startup and recovery
 
-The bundled Windows x64 executable has two modes. Desktop starts the stdio MCP host. The host requests one independent `--daemon` listener per Codex home and Windows session. No system service, scheduled task or logon entry is installed.
+The bundled Windows x64 executable has two modes. Desktop starts the stdio MCP host. The host requests one independent `--daemon` listener per Codex home and Windows session. No system service, scheduled task or logon entry is installed. Use [Windows process diagnostics](codex-mcp-apps.md#diagnose-process-growth-on-windows) to distinguish the two roles.
 
 - [Panel.cs](../plugins/thread-error-recovery/src/Panel.cs) handles MCP 2026-07-28 `server/discover` and legacy `initialize` followed by `notifications/initialized`. Discovery can start the listener without opening the panel. Subsequent catalog requests on a shared connection recheck the listener when the local socket exists. All three tools are app-only. Compatible clients can share a stdio connection. The number of host processes depends on the client.
 - [ServiceLauncher.cs](../plugins/thread-error-recovery/src/ServiceLauncher.cs) starts the executable directly outside a Windows job. For job-bound hosts, it uses Windows PowerShell and the local CIM process provider to start the listener independently of the short-lived transport. The first catalog request can wait for process creation for up to 11 seconds. It does not wait for the Codex socket handshake. If local CIM is unavailable, check the panel and retry **Start**.

@@ -21,6 +21,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Skill trigger, routing, or agent UX | Plugin manifest, `SKILL.md`, `agents/openai.yaml`, and skill validator. |
 | Plugin identity, metadata, or marketplace inventory | Plugin manifest, `.agents/plugins/marketplace.json`, root README, and repository inventory. |
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
+| MCP connection sharing, startup work or increasing process counts | [Shared stdio connections](codex-mcp-apps.md#share-local-stdio-connections) and [Windows process diagnostics](codex-mcp-apps.md#diagnose-process-growth-on-windows). |
 | `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
 | Main thread error detection and task recovery | [Thread Error Recovery](thread-error-recovery.md) uses `src/Panel.cs` and `panel/` for Desktop, `src/Service*.cs` for the listener lifecycle, and `src/Watcher*.cs` for app-server communication, turn checks and state. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |
