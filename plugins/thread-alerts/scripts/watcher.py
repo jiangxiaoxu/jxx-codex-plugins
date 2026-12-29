@@ -10,14 +10,19 @@ from daemon import Daemon, DaemonError
 from state import COMPACTION_MS, FAILURE_MS, REMEMBER_MS, Attempt, Check, State, thread_id
 
 
-PROMPT = (
-    "上一个回合因 `cyberPolicy` 中断。"
-    "请使用 $thread-memory，先用 `memory overview` 查看当前线程的主笔记和主题目录，按需读取相关主题。"
-    "即使没有笔记，也要用 `transcript --window previous --last 20` 查看上一窗口最近的聊天记录，必要时用 `search` 和 `read` 补查。"
-    "将历史记录作为参考，核对最新用户指令和工作区现状。"
-    "请汇报中断前的任务目标、已完成事项、剩余工作及已知的中断原因，注明无法核实的部分。"
-    "汇报后等待用户确认，不要继续执行原任务。"
-)
+PROMPT = """
+请使用 $thread-memory 恢复当前线程的任务上下文之后继续处理任务。
+
+1. 读取 memory overview 和相关主题笔记，使用 windows 了解历史窗口分布。
+2. 通过 transcript 回顾用户与助手的历史对话，从中断前向更早的窗口追溯，根据任务连续性和信息完整性自主决定回溯范围，不局限于单个窗口或固定消息数量。
+3. 必要时使用 search 和 read 查找原始需求、关键决策、工具调用、执行结果及子 Agent 协作记录。
+4. 如果任务涉及多 Agent 协作，优先通过已有的 thread_id 或 message_id 查阅 Board 相关讨论，核对任务分工、最新决策、交接进度和未解决的问题。
+
+综合历史记录、笔记和工作区实际状态，还原任务目标、用户约束、技术方案及执行进度。以最新有效指令为准，排除已取消、回滚或被替代的内容。
+
+然后开始继续处理.
+
+"""
 
 
 def now_ms() -> int:

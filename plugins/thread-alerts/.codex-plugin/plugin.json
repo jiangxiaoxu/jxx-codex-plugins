@@ -1,6 +1,6 @@
 {
   "name": "thread-alerts",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "mcpServers": "./.mcp.json",
   "description": "Request a progress report from Thread Memory after a main Codex conversation stops with cyberPolicy.",
   "author": { "name": "jiangxiaoxu" },
