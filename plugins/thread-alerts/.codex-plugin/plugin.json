@@ -1,13 +1,13 @@
 {
   "name": "thread-alerts",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "mcpServers": "./.mcp.json",
-  "description": "Restore context with Thread Memory and resume permitted work after a main Codex conversation stops with cyberPolicy.",
+  "description": "Help Codex recover from errors by restoring thread context with Thread Memory and resuming unfinished work.",
   "author": { "name": "jiangxiaoxu" },
   "interface": {
     "displayName": "Thread Alerts",
-    "shortDescription": "Resume work after a main thread interruption",
-    "longDescription": "On Windows x64 with Python 3.11 or later, watch the shared local daemon for new cyberPolicy failures in main conversations. Compact the thread once, then ask Codex to review Thread Memory notes and chat history, verify current progress and continue unfinished work within existing permissions and restrictions.",
+    "shortDescription": "Recover from errors and resume unfinished work",
+    "longDescription": "On Windows x64 with Python 3.11 or later, Thread Alerts monitors the shared local daemon for supported errors in main conversations. After a single successful compaction, it asks Codex to review Thread Memory notes and conversation history, verify progress and resume unfinished work.",
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "capabilities": [],

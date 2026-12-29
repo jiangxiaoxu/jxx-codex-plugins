@@ -22,7 +22,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Plugin identity, metadata, or marketplace inventory | Plugin manifest, `.agents/plugins/marketplace.json`, root README, and repository inventory. |
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
 | `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
-| Main thread failure detection and progress reports | Thread Alerts MCP lifecycle in `scripts/main.py`, version handoff in `scripts/ownership.py`, local app-server connection in `scripts/daemon.py`, and turn checks in `scripts/watcher.py`. |
+| Main thread error detection and task recovery | Thread Alerts MCP lifecycle in `scripts/main.py`, version handoff in `scripts/ownership.py`, local app-server connection in `scripts/daemon.py`, and turn checks in `scripts/watcher.py`. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |
 | Thread Memory context usage reports | `plugins/thread-memory/hooks/hooks.json`, `cli/UsageHook.cs`, `cli/HistoryTokens.cs`, and `tests/verify-hook.cs`. |
 | Thread Memory startup checks, hook approval and marketplace updates | `plugins/thread-memory/panel/Program.cs`, `PanelHooks.cs`, `PanelUpdates.cs`, `LocalAppServer.cs`, `MarketplaceRelease.cs`, and `tests/verify-panel-hook.cs`. |

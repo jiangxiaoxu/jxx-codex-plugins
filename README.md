@@ -10,7 +10,7 @@ Codex plugin marketplace repository. See [Repository Guide](doc/jxx-codex-plugin
 | `context-window-rollover-reminder` | Reports context usage starting at 200K and every 50K thereafter. Guides context rollover on Windows through PostToolUse reminders at 400K/500K/600K for model slugs starting with `gpt-6.1-` with an expanded context window of roughly 1M, and 300K/350K/400K for all other models. The audit skill reviews actual rollovers for a selected thread and its subagents. |
 | `subagent-reasoning-cap` | Inherits the latest applied thread reasoning effort for `worker` and `explorer` spawns that omit it, capped at `high` on Windows x64. |
 | `thread-memory` | Maintain notes across context resets, preserve note snapshots in ordinary forks, and search local rollout history with `$thread-memory`. Subagents can read their parent's current notes on demand. An asynchronous PostToolUse hook reports [estimated context usage](doc/thread-memory.md#automatic-usage-reports). |
-| `thread-alerts` | Watches the shared Windows daemon. After a main thread user turn fails with `cyberPolicy`, it requests one compaction and asks Codex to review Thread Memory notes and history, verify current progress and continue unfinished work within existing permissions and restrictions. |
+| `thread-alerts` | Helps Codex recover from supported errors in main conversations on Windows. After compaction, Codex reviews Thread Memory notes and conversation history, checks progress and resumes unfinished work. |
 
 ## Repository Layout
 
