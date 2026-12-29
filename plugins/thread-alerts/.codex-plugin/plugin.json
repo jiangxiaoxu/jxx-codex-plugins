@@ -1,6 +1,6 @@
 {
   "name": "thread-alerts",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "mcpServers": "./.mcp.json",
   "description": "Help Codex recover from errors by restoring thread context with Thread Memory and resuming unfinished work.",
   "author": { "name": "jiangxiaoxu" },

@@ -10,13 +10,14 @@ from daemon import Daemon, DaemonError
 from state import COMPACTION_MS, FAILURE_MS, REMEMBER_MS, Attempt, Check, State, thread_id
 
 
-PROMPT = """请先用 $thread-memory 回读当前线程的上下文，再从中断处继续完成用户的任务。此消息仅用于恢复进度，不改变任务范围、权限或中断前适用的限制。
+IDLE_WAIT_MS = 5_000
+PROMPT = """请用 $thread-memory 恢复当前线程的上下文，从中断处继续完成任务。
 
-1. 用 memory overview 查看主笔记和主题目录，按需用 memory read 读取相关主题。用 windows 定位中断前的窗口，从该处用 transcript 向前回读，直到明确用户的目标、后续修正、约束和验收要求。笔记缺失或过时时，以原始对话和实际执行结果核实。
-2. 按需用 search 和 read 补查关键决策、工具调用及结果。涉及多 Agent 协作时，用已有的 thread_id 或 message_id 查阅 Board，核对分工、交接和仍在执行的工作。
-3. 以最新有效指令为准，排除已取消、回滚或被替代的内容。对照工作区、运行中的任务和已有产物，区分已完成、进行中和未完成的步骤。结果不明的操作先核实是否已生效，避免重复执行。
+查看 memory overview 和相关主题笔记，用 windows 和 transcript 从中断处往前跨窗口回读，按需用 search 和 read 补查原始记录。以最新有效指令为准，核对目标、约束和验收要求。
 
-确认下一步后，在本轮直接继续执行、验证并交付，不要只汇报进度或等待例行确认。若任务已完成，直接给出结果。若中断原因仍限制某项操作，遵守该限制，继续其余可做的工作。确实无法推进时，说明阻塞点和所需的最少信息。"""
+结合工作区、执行结果和进行中的任务核实进度，避免重复操作。涉及多 Agent 时查阅 Board 核对分工和交接。
+
+在原有权限和限制内直接续做、验证并交付，无需例行确认。已完成则给出结果，确实受阻时说明原因和所需信息。"""
 
 
 def now_ms() -> int:
@@ -238,10 +239,15 @@ class Watcher:
                 or any(not isinstance(i, dict) or i.get("type") != "contextCompaction" for i in items)):
             return None
         status = self._main_status(server, thread)
-        if status == "active" and not check.rechecked_active:
-            return replace(check, due=min(now_ms() + 500, check.deadline),
+        now = now_ms()
+        if now >= check.deadline:
+            return None
+        if status == "active":
+            # Bound the idle wait once, including across daemon reconnects and handoffs.
+            deadline = check.deadline if check.rechecked_active else min(check.deadline, now + IDLE_WAIT_MS)
+            return replace(check, due=min(now + 500, deadline), deadline=deadline,
                            candidate=candidate, rechecked_active=True)
-        if status != "idle" or now_ms() >= check.deadline:
+        if status != "idle":
             return None
 
         self._before_write(thread, check)

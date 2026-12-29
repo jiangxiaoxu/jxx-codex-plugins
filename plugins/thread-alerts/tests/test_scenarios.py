@@ -1,8 +1,12 @@
 import time
+import unittest
 from dataclasses import dataclass, field
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from support import PLUGIN, Harness
+from state import Check
+from watcher import IDLE_WAIT_MS, PROMPT, Watcher
 
 
 def new_id():
@@ -26,15 +30,16 @@ class Conversation:
     compacted: bool = False
     checked_compaction: bool = False
     reported: bool = False
-    saw_active: bool = False
+    active_reads: int = 0
     last_seen: str | None = None
 
     def thread(self, parent):
         self.read = True
         busy = self.name == "busy" or (
-            self.compacted and (self.name == "busy_after" or (self.name == "success" and not self.saw_active))
+            self.compacted and (self.name == "busy_after" or (self.name == "success" and self.active_reads < 3))
         )
-        self.saw_active |= busy
+        if busy:
+            self.active_reads += 1
         status = "idle" if self.compacted and not self.reported else "systemError"
         return {
             "id": self.id,
@@ -91,6 +96,27 @@ class Conversation:
                 "error": {"codexErrorInfo": "other"} if failed else None,
             })
         return [*data, original]
+
+
+class IdleWaitTests(unittest.TestCase):
+    def test_busy_deadline_does_not_slide_or_extend_compaction(self):
+        case = Conversation("busy_after", compacted=True)
+        watcher = Watcher(PLUGIN, 0)
+        server = Mock()
+        watcher._latest = lambda server, thread, view, limit=1: case.turns(view, 1)[:limit]
+        watcher._main_status = Mock(return_value="active")
+        for remaining in (180_000, 750):
+            check = Check(1000, 1000 + remaining, 1, case.failure)
+            deadline = 1000 + min(remaining, IDLE_WAIT_MS)
+            with patch("watcher.now_ms") as clock:
+                for now in range(1000, deadline, 500):
+                    clock.return_value = now
+                    check = watcher._check_compaction(server, case.id, check)
+                    self.assertEqual(check.deadline, deadline)
+                    self.assertEqual(check.due, min(now + 500, deadline))
+                clock.return_value = deadline
+                self.assertIsNone(watcher._check_compaction(server, case.id, check))
+        server.request.assert_not_called()
 
 
 class Scenarios(Harness):
@@ -161,6 +187,9 @@ class Scenarios(Harness):
                 result = {}
             elif method == "turn/start":
                 self.assertIn(case.name, ("success", "final"))
+                self.assertEqual(params["input"], user_message(PROMPT)["content"])
+                if case.name == "success":
+                    self.assertEqual(case.active_reads, 3)
                 self.assertTrue(case.checked_compaction, case.name)
                 self.assertFalse(case.reported, case.name)
                 case.reported = True
