@@ -28,7 +28,10 @@ internal static class PanelHooks
     private sealed class HookNotListedException : IOException { }
     private sealed record Hook(string Status, string Hash);
     private sealed record Review(string Id, Hook Hook, string Version, long Started);
-    private static Review? pending;
+    // Panels sharing one stdio connection may review the same hook independently.
+    // Access is serialized by the per-home mutex below.
+    private const int MaxPendingReviews = 64;
+    private static readonly List<Review> Pending = [];
 
     internal static void CheckOnStartup(string home, string directory)
     {
@@ -129,14 +132,18 @@ internal static class PanelHooks
         JsonObject Attempt(TimeSpan budget)
         {
             Review? previous = null;
-            if (!startup)
+            int index = reviewId is null ? -1 : Pending.FindIndex(r => r.Id == reviewId);
+            if (index >= 0)
             {
-                previous = pending;
-                pending = null;
+                previous = Pending[index];
+                Pending.RemoveAt(index);
             }
             using var server = new LocalAppServer(budget);
             server.Connect(home).GetAwaiter().GetResult();
             var hook = Read(server, directory);
+            long now = Environment.TickCount64;
+            bool Current(Review review) => review.Hook == hook && review.Version == version && now - review.Started < 300_000;
+            Pending.RemoveAll(review => !Current(review));
             // A lost response does not tell us whether Codex committed the edit.
             // After dispatch, every subsequent connection is strictly read-only.
             if (written is not null)
@@ -150,16 +157,17 @@ internal static class PanelHooks
             if (hook.Status == "trusted")
                 return Result("trusted", "Codex trusts the usage hook for this version.");
 
-            bool manual = reviewId is not null && previous is not null && previous.Hook == hook
-                && previous.Id == reviewId && previous.Version == version
-                && Environment.TickCount64 - previous.Started < 300_000;
+            bool manual = previous is not null && Current(previous);
             bool auto = reviewId is null && MayApprove(home, hook)
                 && ExpectedDeclaration(directory) && MarketplaceRelease.Matches(home, directory);
             if (!manual && !auto)
             {
                 if (startup)
                     return Result("review", "Review the current version in Thread Memory.");
-                pending = new Review(Guid.NewGuid().ToString("N"), hook, version, Environment.TickCount64);
+                if (Pending.Count == MaxPendingReviews)
+                    Pending.RemoveAt(0);
+                var pending = new Review(Guid.NewGuid().ToString("N"), hook, version, Environment.TickCount64);
+                Pending.Add(pending);
                 var review = Result("review", reviewId is not null
                     ? "This review expired or the hook changed. Review the current version."
                     : "Could not verify this hook for automatic approval. Review it manually.");
@@ -171,7 +179,10 @@ internal static class PanelHooks
             // Recheck the exact target after comparing the package, then let Codex
             // persist its own opaque approval and refresh the loaded threads.
             if (Read(server, directory) != hook || (auto && !MayApprove(home, hook)))
+            {
+                Pending.Clear();
                 return Result("unavailable", "The hook or its settings changed. Check again.");
+            }
             var edit = new JsonObject
             {
                 ["keyPath"] = $"hooks.state.\"{Key}\".trusted_hash",
@@ -185,6 +196,7 @@ internal static class PanelHooks
             }).GetAwaiter().GetResult();
             if (write["status"]?.GetValue<string>() != "ok" || Read(server, directory) != hook with { Status = "trusted" })
                 return Result("unavailable", "Codex did not confirm approval. Check Settings > Hooks.");
+            Pending.Clear();
             return Result("approved", auto ? "Approved the verified marketplace version." : "Codex confirmed approval for this version.");
         }
     }

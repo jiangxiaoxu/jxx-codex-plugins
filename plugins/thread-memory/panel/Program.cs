@@ -9,6 +9,7 @@ namespace ThreadMemoryPanel;
 
 internal static class Program
 {
+    private const string DiscoveryVersion = "2026-07-28";
     private const string ResourceUri = "ui://thread-memory/notes";
     private static readonly string PluginDirectory = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
     private static readonly string Assets = Path.Combine(PluginDirectory, "panel", "assets");
@@ -83,10 +84,20 @@ internal static class Program
         Task operations = Task.CompletedTask;
         Task? startup = null;
         Task? firstCatalog = null;
-        bool negotiated = false;
+        bool negotiated = false, modern = false;
 
-        void Write(JsonObject reply)
+        void Write(JsonObject reply, bool discoveryProtocol)
         {
+            if (discoveryProtocol && reply["result"] is JsonObject result)
+            {
+                result["resultType"] = "complete";
+                if (result.ContainsKey("supportedVersions") || result.ContainsKey("tools") ||
+                    result.ContainsKey("resources") || result.ContainsKey("resourceTemplates") || result.ContainsKey("contents"))
+                {
+                    result["ttlMs"] = 0;
+                    result["cacheScope"] = "private";
+                }
+            }
             lock (outputLock)
             {
                 using var writer = new Utf8JsonWriter(output);
@@ -100,10 +111,10 @@ internal static class Program
         // Desktop can release a short-lived discovery connection as soon as it
         // receives the catalog. Give the check a bounded window without stalling
         // the input loop, pings or note requests.
-        async Task WriteCatalog(Task check, JsonObject reply)
+        async Task WriteCatalog(Task check, JsonObject reply, bool discoveryProtocol)
         {
             await Task.WhenAny(check, Task.Delay(TimeSpan.FromSeconds(2)));
-            Write(reply);
+            Write(reply, discoveryProtocol);
         }
 
         // Preserve the order of approval and update actions, but don't make a note
@@ -111,6 +122,7 @@ internal static class Program
         void QueueOperation(JsonObject reply, JsonElement args)
         {
             var request = args.Clone();
+            bool discoveryProtocol = modern;
             operations = operations.ContinueWith(prior =>
             {
                 prior.GetAwaiter().GetResult();
@@ -122,7 +134,7 @@ internal static class Program
                 {
                     RpcError(reply, -32602, "Invalid parameter text.");
                 }
-                Write(reply);
+                Write(reply, discoveryProtocol);
             }, TaskScheduler.Default);
         }
 
@@ -137,16 +149,21 @@ internal static class Program
                     if (value == '\n' || line.WrittenCount != 0)
                     {
                         var reply = Respond(home, line.WrittenMemory, QueueOperation, out var method);
-                        if (method == "initialize" && reply?["result"] is not null)
+                        bool discovered = method == "server/discover" && reply?["result"] is not null;
+                        if (discovered)
+                            modern = true;
+                        else if (method == "initialize" && reply?["result"] is not null)
                             negotiated = true;
-                        if (method == "notifications/initialized" && reply is null && negotiated && startup is null)
-                            startup = Task.Run(() => PanelHooks.CheckOnStartup(home, PluginDirectory));
+                        // Shared connections complete discovery without a legacy initialized
+                        // notification. Additional chats can request the same catalog again.
+                        if (discovered || (negotiated && method == "notifications/initialized" && reply is null))
+                            startup ??= Task.Run(() => PanelHooks.CheckOnStartup(home, PluginDirectory));
                         if (reply is not null)
                         {
                             if (method == "tools/list" && firstCatalog is null && startup is { IsCompleted: false })
-                                firstCatalog = WriteCatalog(startup, reply);
+                                firstCatalog = WriteCatalog(startup, reply, modern);
                             else
-                                Write(reply);
+                                Write(reply, modern);
                         }
                     }
                     line.Clear();
@@ -211,6 +228,12 @@ internal static class Program
 
                 var result = method switch
                 {
+                    "server/discover" => new JsonObject
+                    {
+                        ["supportedVersions"] = new JsonArray(DiscoveryVersion),
+                        ["capabilities"] = Capabilities(),
+                        ["_meta"] = new JsonObject { ["io.modelcontextprotocol/serverInfo"] = ServerInfo() },
+                    },
                     "initialize" => Initialize(args),
                     "ping" => new JsonObject(),
                     "tools/list" => new JsonObject { ["tools"] = ToolDescriptors() },
@@ -246,15 +269,18 @@ internal static class Program
         return reply;
     }
 
+    private static JsonObject Capabilities() => new() { ["tools"] = new JsonObject(), ["resources"] = new JsonObject() };
+    private static JsonObject ServerInfo() => new() { ["name"] = "thread-memory", ["version"] = "1" };
+
     private static JsonObject Initialize(JsonElement args)
     {
         var version = String(args, "protocolVersion");
         return new JsonObject
         {
-            ["protocolVersion"] = version is "2024-11-05" or "2025-03-26" or "2025-06-18" or "2025-11-25" or "2026-07-28"
+            ["protocolVersion"] = version is "2024-11-05" or "2025-03-26" or "2025-06-18" or "2025-11-25" or DiscoveryVersion
                 ? version : "2025-11-25",
-            ["capabilities"] = new JsonObject { ["tools"] = new JsonObject(), ["resources"] = new JsonObject() },
-            ["serverInfo"] = new JsonObject { ["name"] = "thread-memory", ["version"] = "1" },
+            ["capabilities"] = Capabilities(),
+            ["serverInfo"] = ServerInfo(),
         };
     }
 

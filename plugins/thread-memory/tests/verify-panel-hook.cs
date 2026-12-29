@@ -51,7 +51,7 @@ int responsiveClients = 0;
 var upgradeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var finishUpgrade = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 string serverHome = home, writeStatus = "ok";
-bool confirm = true, partialUpgrade = false;
+bool confirm = true, partialUpgrade = false, modern = false;
 try
 {
     foreach (string file in new[] { manifest, hooks, panel, "bin/Thread-Memory.exe" })
@@ -81,8 +81,17 @@ try
         Check(connections == 0 && writes == 0, "Startup contacted the daemon without an enabled plugin.");
         File.WriteAllText(config, marketConfig);
         await RunPanel(FirstApproval);
-        await VerifyStartup();
-        await VerifyStartupRetries();
+        foreach (bool useDiscovery in new[] { false, true })
+        {
+            modern = useDiscovery;
+            await VerifyStartup();
+            await VerifyStartupRetries();
+        }
+        File.WriteAllText(config, marketConfig);
+        hook["trustStatus"] = "untrusted";
+        await RunPanel(SharedReviews);
+        File.WriteAllText(config, trustedConfig);
+        modern = false;
         await RunPanel(VerifyUpdates);
     }
     finally
@@ -125,6 +134,34 @@ async Task FirstApproval(Call call)
     review = await call(check, "review");
     await call(Approve(review), "approved", write: true);
     await call(check, "trusted");
+}
+
+async Task SharedReviews(Call call)
+{
+    // Two views use one MCP process. A failed approval consumes only its own review.
+    var first = Approve(await call(check, "review"));
+    var second = Approve(await call(check, "review"));
+    confirm = false;
+    await call(first, "unavailable", write: true);
+    confirm = true;
+    await call(first, "review");
+    await call(second, "approved", write: true);
+
+    hook["trustStatus"] = "untrusted";
+    first = Approve(await call(check, "review"));
+    second = Approve(await call(check, "review"));
+    hook["currentHash"] = declaration + "/" + Hash('c');
+    var fresh = Approve(await call(first, "review"));
+    await call(second, "review");
+    await call(fresh, "approved", write: true);
+
+    // Abandoned reviews are bounded. Eviction keeps the newest review usable.
+    hook["trustStatus"] = "untrusted";
+    first = Approve(await call(check, "review"));
+    for (int i = 0; i < 64; i++)
+        second = Approve(await call(check, "review"));
+    await call(first, "review");
+    await call(second, "approved", write: true);
 }
 
 async Task VerifyStartup()
@@ -184,6 +221,8 @@ async Task VerifyStartup()
     previous = connections;
     int priorLists = listTimes.Count;
     startupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    finishStartup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    responsiveClients = 0;
     await Task.WhenAll(RunPanel(), RunPanel());
     startupStarted = null;
     Check(connections == previous + 1 && listTimes.Count == priorLists + 3 && writes == before + 2
@@ -331,26 +370,40 @@ async Task RunPanel(Func<Call, Task>? verify = null, bool expectApprovalAtDiscov
     };
     info.Environment["CODEX_HOME"] = info.Environment["CODEX_SQLITE_HOME"] = home;
     info.Environment.Remove("CODEX_THREAD_ID");
+    if (modern) info.Environment["CODEX_MCP_PROTOCOL_VERSION"] = "2026-07-28";
+    else info.Environment.Remove("CODEX_MCP_PROTOCOL_VERSION");
     using var process = Process.Start(info)!;
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     var errors = process.StandardError.ReadToEndAsync();
     int id = 0;
     try
     {
-        await Request("initialize", new { protocolVersion = "2025-11-25" });
         const string initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
-        await process.StandardInput.WriteLineAsync(initialized);
+        if (modern)
+            await Request("server/discover", new { });
+        else
+        {
+            await Request("initialize", new { protocolVersion = "2025-11-25" });
+            await process.StandardInput.WriteLineAsync(initialized);
+        }
         if (verify != null || expectApprovalAtDiscovery)
         {
             // Desktop can release a discovery process immediately after receiving the catalog.
             await Request("tools/list", new { }).WaitAsync(TimeSpan.FromSeconds(5));
             if (expectApprovalAtDiscovery)
                 Check((string?)hook["trustStatus"] == "trusted", "Approval was unfinished when discovery returned.");
+            if (modern && expectApprovalAtDiscovery)
+            {
+                // Reusing a settled connection must not start another hook check.
+                await Request("server/discover", new { });
+                await Request("tools/list", new { });
+            }
             if (verify != null) await verify(Invoke);
         }
         else
         {
-            await process.StandardInput.WriteLineAsync(initialized);
+            if (modern) await Request("server/discover", new { });
+            else await process.StandardInput.WriteLineAsync(initialized);
             await process.StandardInput.FlushAsync(timeout.Token);
             if (startupStarted != null)
             {

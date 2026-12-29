@@ -45,6 +45,57 @@ catch (Exception error)
 static string PluginDirectory([CallerFilePath] string path = "") =>
     Path.GetDirectoryName(Path.GetDirectoryName(path))!;
 
+static async Task VerifySharedHost(string home, string panel, string plugin, string protocol, JsonElement legacyTools,
+    JsonElement legacyResource)
+{
+    // Codex consumes CODEX_MCP_PROTOCOL_VERSION and supplies metadata on each request.
+    // A shared host starts with discovery, without a legacy initialize/initialized pair.
+    await using var mcp = new McpClient(panel, home, workingDirectory: plugin);
+    var meta = new Dictionary<string, object>
+    {
+        ["io.modelcontextprotocol/protocolVersion"] = protocol,
+        ["io.modelcontextprotocol/clientInfo"] = new { name = "codex", version = "1" },
+        ["io.modelcontextprotocol/clientCapabilities"] = new { },
+    };
+    async Task<JsonElement> Request(string method, object? parameters = null)
+    {
+        var result = await mcp.Request(method, parameters ?? new { _meta = meta });
+        Check(result.GetProperty("resultType").GetString() == "complete", $"Incomplete shared MCP response to {method}.");
+        if (method is not ("tools/call" or "ping"))
+            Check(result.GetProperty("ttlMs").GetInt64() == 0 && result.GetProperty("cacheScope").GetString() == "private",
+                $"Invalid shared MCP cache policy for {method}.");
+        return result;
+    }
+
+    var discovery = await Request("server/discover");
+    var info = discovery.GetProperty("_meta").GetProperty("io.modelcontextprotocol/serverInfo");
+    var capabilities = discovery.GetProperty("capabilities");
+    Check(discovery.GetProperty("supportedVersions").EnumerateArray().Any(item => item.GetString() == protocol)
+        && info.GetProperty("name").GetString() == "thread-memory" && !string.IsNullOrEmpty(info.GetProperty("version").GetString())
+        && capabilities.GetProperty("tools").ValueKind == JsonValueKind.Object
+        && capabilities.GetProperty("resources").ValueKind == JsonValueKind.Object,
+        "Shared discovery must advertise the configured protocol, panel identity, tools and resources.");
+    Check(JsonElement.DeepEquals((await Request("tools/list")).GetProperty("tools"), legacyTools),
+        "Shared discovery changed the panel tools or sidebar metadata.");
+    var uri = legacyResource.GetProperty("uri").GetString();
+    var resource = (await Request("resources/list")).GetProperty("resources").EnumerateArray().Single();
+    Check(resource.GetProperty("uri").GetString() == uri
+        && (await Request("resources/templates/list")).GetProperty("resourceTemplates").GetArrayLength() == 0
+        && JsonElement.DeepEquals((await Request("resources/read", new { _meta = meta, uri })).GetProperty("contents")[0], legacyResource),
+        "Shared discovery changed the panel resource.");
+    await Request("ping");
+    var opened = await Request("tools/call", new { _meta = meta, name = "handoff_manager", arguments = new { } });
+    Check(opened.GetProperty("structuredContent").ValueKind == JsonValueKind.Object && !opened.TryGetProperty("isError", out _),
+        "The shared host could not open the panel.");
+    var invalid = await Request("tools/call", new { _meta = meta, name = "handoff_hook", arguments = new { } });
+    Check(invalid.GetProperty("isError").GetBoolean() && invalid.GetProperty("structuredContent").GetProperty("code").GetString() == "panel_error",
+        "Queued hook argument errors must remain completed tool results.");
+    Check(JsonElement.DeepEquals(await Request("server/discover"), discovery)
+        && JsonElement.DeepEquals((await Request("tools/list")).GetProperty("tools"), legacyTools),
+        "A second discovery on the same connection changed the panel catalog.");
+    await mcp.Finish();
+}
+
 static async Task VerifyPanel(string home, string panel, string cli, string plugin)
 {
     using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(plugin, ".codex-plugin", "plugin.json")));
@@ -58,6 +109,10 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
     string? command = server.GetProperty("command").GetString();
     Check(server.GetProperty("type").GetString() == "stdio" && server.GetProperty("cwd").GetString() == "."
         && command == "./bin/Thread-Memory-Panel.exe", "The MCP server must launch the packaged panel from the plugin root.");
+    var protocol = server.GetProperty("env").GetProperty("CODEX_MCP_PROTOCOL_VERSION").GetString();
+    Check(protocol == "2026-07-28" && server.GetProperty("env_vars").EnumerateArray()
+        .Select(item => item.GetString()).ToHashSet().SetEquals(["CODEX_HOME", "CODEX_SQLITE_HOME"]),
+        "The shared MCP server must select the modern protocol and forward both Codex homes.");
 
     Directory.CreateDirectory(home);
     string assets = Path.Combine(plugin, "panel", "assets");
@@ -87,7 +142,11 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         && resourceHtml == packagedHtml,
         "The first MCP resource read must serve the packaged version in the heading even without a runtime manifest.");
 
-    var tools = (await mcp.Request("tools/list")).GetProperty("tools").EnumerateArray().ToArray();
+    var catalog = await mcp.Request("tools/list");
+    Check(!initialize.TryGetProperty("resultType", out _) && !catalog.TryGetProperty("resultType", out _),
+        "Legacy initialization and tool discovery must retain the legacy response format.");
+    await VerifySharedHost(home, stagedPanel, stagedPlugin, protocol!, catalog.GetProperty("tools"), resource);
+    var tools = catalog.GetProperty("tools").EnumerateArray().ToArray();
     string[] expected = ["handoff_children", "handoff_cleanup", "handoff_hook", "handoff_list", "handoff_manager", "handoff_read", "handoff_topics", "handoff_update"];
     Check(tools.Select(tool => tool.GetProperty("name").GetString()).Order().SequenceEqual(expected),
         "The panel advertises unexpected tools.");
@@ -1334,6 +1393,7 @@ static class ChildProcess
         info.Environment["CODEX_HOME"] = home;
         info.Environment["CODEX_SQLITE_HOME"] = sqliteHome ?? home;
         info.Environment.Remove("CODEX_THREAD_ID");
+        info.Environment.Remove("CODEX_MCP_PROTOCOL_VERSION");
         if (thread is not null)
             info.Environment["CODEX_THREAD_ID"] = thread;
         return Process.Start(info) ?? throw new InvalidOperationException($"Could not start {executable}.");
