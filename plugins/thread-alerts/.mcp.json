@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "thread-alerts": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-B", "-E", "-s", "./scripts/main.py"],
+      "cwd": ".",
+      "env_vars": ["CODEX_HOME"]
+    }
+  }
+}

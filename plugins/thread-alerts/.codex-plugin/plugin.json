@@ -1,0 +1,16 @@
+{
+  "name": "thread-alerts",
+  "version": "0.1.2",
+  "mcpServers": "./.mcp.json",
+  "description": "Request a progress report from Thread Memory after a main Codex conversation stops with cyberPolicy.",
+  "author": { "name": "jiangxiaoxu" },
+  "interface": {
+    "displayName": "Thread Alerts",
+    "shortDescription": "Summarize progress after a main thread interruption",
+    "longDescription": "On Windows x64 with Python 3.11 or later, watch the shared local daemon for new cyberPolicy failures in main conversations. Compact the thread once, then ask Codex to review Thread Memory notes and chat history, report progress and wait for confirmation.",
+    "developerName": "jiangxiaoxu",
+    "category": "Productivity",
+    "capabilities": [],
+    "defaultPrompt": []
+  }
+}
