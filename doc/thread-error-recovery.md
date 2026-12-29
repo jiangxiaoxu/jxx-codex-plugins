@@ -1,0 +1,35 @@
+# Thread Error Recovery
+
+Install **Thread Memory** first. On Windows x64, open **Thread Error Recovery** in the Codex Desktop sidebar to check whether the listener is connected to the local Codex app server. The panel shows the listener PID, version, uptime and its 50 most recent events. **Resume requested** means Codex accepted a new turn. Task completion must be checked in the conversation.
+
+**Stop** pauses automatic startup for this Codex home and Windows session. **Start** clears the pause. **Restart** replaces the running listener. Closing the panel leaves the listener running. The activity list is held in memory and starts over with a new listener.
+
+## Startup and recovery
+
+The bundled Windows x64 executable has two modes. Desktop starts the stdio MCP host. The host requests one independent `--daemon` listener per Codex home and Windows session. No system service, scheduled task or logon entry is installed.
+
+- [Panel.cs](../plugins/thread-error-recovery/src/Panel.cs) handles MCP 2026-07-28 `server/discover` and legacy `initialize` followed by `notifications/initialized`. Discovery can start the listener without opening the panel. Subsequent catalog requests on a shared connection recheck the listener when the local socket exists. All three tools are app-only. Compatible clients can share a stdio connection. The number of host processes depends on the client.
+- [ServiceLauncher.cs](../plugins/thread-error-recovery/src/ServiceLauncher.cs) starts the executable directly outside a Windows job. For job-bound hosts, it uses Windows PowerShell and the local CIM process provider to start the listener independently of the short-lived transport. The first catalog request can wait for process creation for up to 11 seconds. It does not wait for the Codex socket handshake. If local CIM is unavailable, check the panel and retry **Start**.
+- [Service.cs](../plugins/thread-error-recovery/src/Service.cs) uses a current-user named pipe for controls and status. A newer host starts a candidate that connects to Codex before requesting ownership from the previous listener. An unsuccessful probe leaves the old listener running. An older host cannot downgrade a running listener. Copying a package alone does not trigger handoff.
+- The listener retries a broken connection after three seconds and exits after 60 seconds continuously offline. A short Codex restart normally preserves the PID. After a longer outage, the next MCP startup, a new catalog request with the socket present, or **Start** can launch a fresh listener. The listener also checks for plugin removal and changes to plugin and server enablement in `$CODEX_HOME/config.toml`.
+
+[Watcher.cs](../plugins/thread-error-recovery/src/Watcher.cs) checks a new main-thread user turn for the supported error code (`cyberPolicy`). After successful compaction, it verifies the latest turn contains only the compaction and immediately follows the same failure. It waits up to five seconds for idle within the three-minute compaction deadline. A new intervening turn cancels recovery. The prompt asks Thread Memory to restore context and resume work within the original permissions and constraints.
+
+Pending checks and recent attempts live under `$CODEX_HOME/state/plugins/thread-error-recovery/`. The watcher saves its decision before a write to avoid replaying requests with unknown outcomes. It relies on live notifications and does not scan old conversations for missed failures.
+
+## Build and validate
+
+Use the .NET 10 SDK or later with Windows x64 Native AOT build tools. Run from the repository root. The build embeds the HTML and sidebar icon. Copy only the executable into the package. Keep the packaged third-party notices aligned with the runtime and Tomlyn versions.
+
+```powershell
+$plugin = 'plugins/thread-error-recovery'
+$artifacts = Join-Path (Get-Location) 'tmp/recovery-artifacts'
+dotnet publish "$plugin/Thread-Error-Recovery.csproj" -c Release -r win-x64 --artifacts-path $artifacts -o "$artifacts/publish-release"
+if ($LASTEXITCODE -ne 0) { throw 'Native AOT publish failed' }
+New-Item -ItemType Directory -Path "$plugin/bin" -Force | Out-Null
+Copy-Item -LiteralPath "$artifacts/publish-release/Thread-Error-Recovery.exe" -Destination "$plugin/bin/"
+$env:RECOVERY_TEST_OFFLINE = '1'
+python -B -m unittest discover -s "$plugin/tests" -p 'test_*.py' -v
+```
+
+The Python 3.11+ harness runs packaged executables against simulated local app servers in temporary homes. The offline test takes just over one minute. Omit its environment flag for a shorter run. Also run the [manifest validator](jxx-codex-plugins-repository-guide.md#skills-and-manifests). See [Codex MCP Apps](codex-mcp-apps.md) for the Desktop entrypoint and icon contract.

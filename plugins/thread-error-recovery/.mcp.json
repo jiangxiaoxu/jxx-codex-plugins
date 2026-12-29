@@ -2,8 +2,9 @@
   "mcpServers": {
     "thread-error-recovery": {
       "type": "stdio",
-      "command": "python",
-      "args": ["-B", "-E", "-s", "./scripts/main.py"],
+      "command": "./bin/Thread-Error-Recovery.exe",
+      "env": { "CODEX_MCP_PROTOCOL_VERSION": "2026-07-28" },
+      "tool_timeout_sec": 60,
       "cwd": ".",
       "env_vars": ["CODEX_HOME"]
     }

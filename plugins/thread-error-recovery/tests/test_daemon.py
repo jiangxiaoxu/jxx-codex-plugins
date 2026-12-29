@@ -1,54 +1,88 @@
 import json
-from threading import Event
+import os
+import socket
+import time
+import unittest
+from uuid import uuid4
 
 from support import Harness
-from daemon import Daemon
+
+
+def signal(thread):
+    return {"method": "thread/status/changed", "params": {
+        "threadId": thread, "status": {"type": "systemError"},
+    }}
 
 
 class TransportTests(Harness):
-    def setUp(self):
-        super().setUp()
-        self.stop = Event()
-        self.client = Daemon(self.home)
-        self.addCleanup(self.client.close)
-        connected = self.reader.submit(self.client.connect, self.stop)
-        self.peer = self.accept()
-        connected.result(2)
+    def test_fragment_and_ping_across_pending_rpc(self):
+        process = self.start()
+        peer = self.accept()
+        first, second = str(uuid4()), str(uuid4())
+        started = time.monotonic()
+        peer.send(signal(first))
+        # Leave the second notification incomplete as the first check becomes due.
+        body = json.dumps(signal(second), separators=(",", ":")).encode()
+        peer.sock.sendall(bytes([0x01, 32]) + body[:4])
+        request = peer.receive()
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertEqual(request["method"], "thread/read")
+        self.assertEqual(request["params"]["threadId"], first)
+        peer.sock.sendall(body[4:32] + b"\x89\x03abc" + bytes([0x80, len(body) - 32]) + body[32:34])
+        self.assertEqual(peer._read(2), b"\x8a\x83")
+        mask = peer._read(4)
+        self.assertEqual(bytes(x ^ y for x, y in zip(peer._read(3), mask)), b"abc")
+        peer.sock.sendall(body[34:])
+        peer.send({"method": "ignored"})
+        peer.send({"id": request["id"], "result": {"thread": {
+            "id": first, "ephemeral": True, "preview": "x" * 80000,
+        }}})
+        request = peer.receive()
+        self.assertEqual(request["method"], "thread/read")
+        self.assertEqual(request["params"]["threadId"], second)
 
-    def test_partial_notification_resumes_during_rpc(self):
-        notification = {"method": "turn/completed", "params": {"threadId": "abc"}}
-        body = json.dumps(notification).encode()
-        self.peer.sock.sendall(bytes([0x01, 12]) + body[:4])
-        self.assertEqual(self.client.next(0.05, self.stop), {})
+        # Stopping must interrupt an unanswered read before the 15s RPC timeout.
+        self.assertEqual(self.control(process, "stop")["status"], "stopped")
+        peer.expect_closed()
 
-        # Ping between fragments, then time out inside the continuation.
-        tail = bytes([0x80, len(body) - 12])
-        self.peer.sock.sendall(body[4:12] + b"\x89\x03abc" + tail + body[12:14])
-        self.assertEqual(self.client.next(0.1, self.stop), {})
-        self.assertEqual(self.peer._read(2), b"\x8a\x83")
-        mask = self.peer._read(4)
-        self.assertEqual(bytes(x ^ y for x, y in zip(self.peer._read(3), mask)), b"abc")
+    def test_wrong_home_rejected_then_reconnect(self):
+        client = self.start()
+        self.accept(wrong_home=True).expect_closed()
+        self.accept()
+        self.status(client)
 
-        result = self.reader.submit(self.client.request, "test", {}, self.stop)
-        request = self.peer.receive()
-        self.peer.sock.sendall(body[14:])
-        self.peer.send({"method": "ignored"})
-        self.peer.send({"method": "thread/status/changed"})
-        self.peer.send({"id": request["id"], "result": {}})
-        self.assertEqual(result.result(2), {})
-        self.assertEqual(self.client.drain(), [notification, {"method": "thread/status/changed"}])
+    def test_short_daemon_restart(self):
+        client = self.start(modern=True)
+        peer = self.accept()
+        before = self.status(client)
+        peer.sock.shutdown(socket.SHUT_RDWR)
+        self.status(client, "disconnected")
+        self.accept()
+        self.assertEqual(self.status(client)["pid"], before["pid"])
 
-    def test_large_frames(self):
-        data = {"text": "x" * 80000}
-        result = self.reader.submit(self.client.request, "test", data, self.stop)
-        request = self.peer.receive()
-        self.assertEqual(request["params"], data)
-        self.peer.send({"id": request["id"], "result": data})
-        self.assertEqual(result.result(2), data)
-
-    def test_cancel_pending_rpc(self):
-        result = self.reader.submit(self.client.request, "test", {}, self.stop)
-        self.peer.receive()
-        self.stop.set()
-        with self.assertRaises(InterruptedError):
-            result.result(2)
+    @unittest.skipUnless(os.environ.get("RECOVERY_TEST_OFFLINE") == "1", "60-second offline grace period")
+    def test_offline_exit_with_open_panel(self):
+        client = self.start(modern=True)
+        self.mcp(client, "tools/list")
+        peer = self.accept()
+        pid = self.status(client)["pid"]
+        self.listener.close()
+        self.endpoint.unlink(missing_ok=True)
+        started = time.monotonic()
+        peer.sock.shutdown(socket.SHUT_RDWR)
+        self.status(client, "disconnected")
+        while True:
+            state = self.call(client, "recovery_status")
+            elapsed = time.monotonic() - started
+            if state["status"] == "stopped":
+                self.assertGreaterEqual(elapsed, 59)
+                break
+            self.assertLess(elapsed, 70, state)
+            self.assertEqual(state["pid"], pid)
+            time.sleep(1)
+        self.mcp(client, "tools/list")
+        self.status(client, "stopped")
+        self.listen()
+        self.mcp(client, "tools/list")
+        self.accept()
+        self.assertNotEqual(self.status(client)["pid"], pid)

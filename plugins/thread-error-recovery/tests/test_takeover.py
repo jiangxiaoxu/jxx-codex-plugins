@@ -12,51 +12,37 @@ class TakeoverTests(Harness):
         launch = self.home / "launch"
         launch.mkdir()
         first = self.start(previous, launch)
-        self.accept()
-        launch.rmdir()  # The live owner must release its inherited working directory.
+        old = self.accept()
+        old_pid = self.status(first)["pid"]
+        launch.rmdir()  # The live client must release its inherited working directory.
         successor = self.start(previous)
-        self.assert_standby()
-        self.ping(first)
-        self.ping(successor)
-
+        self.assertEqual(self.status(successor)["pid"], old_pid)
         first.kill()
         first.wait(TIMEOUT)
-        old = self.accept()
-        standby = self.start(previous)
+        self.assertEqual(self.status(successor)["pid"], old_pid)
         self.assert_standby()
-        # Both processes started inside this installation. An updater must
-        # be able to move it while they are alive and still handling requests.
-        retired = previous.rename(self.home / "retired")
-        self.ping(successor)
-        self.ping(standby)
 
-        # A failed upgrade probe must leave the existing connection usable.
-        broken = self.start(current)
-        self.accept(wrong_home=True)
         self.thread, self.failure, self.compaction, self.barrier = (str(uuid4()) for _ in range(4))
         self.accepted = False
         self.notify(old, self.thread)
         self.serve(old, "pending")
-        broken.stdin.close()
-        self.exit_process(broken, allow_errors=True)
 
         upgraded = self.start(current)
         new = self.accept()
-        self.exit_process(successor)
-        self.exit_process(standby)
+        upgraded_state = self.status(upgraded)
+        self.assertNotEqual(upgraded_state["pid"], old_pid)
+        self.assertEqual(upgraded_state["version"], "0.1.10")
+        self.assertEqual(self.status(successor)["pid"], upgraded_state["pid"])
         # The new listener must resume the pending check without another notification.
         self.serve(new, "completed")
 
-        retired.rename(previous)
         late = self.start(previous)
-        self.exit_process(late)
+        self.assertEqual(self.status(late)["pid"], upgraded_state["pid"])
         self.assert_standby()
         self.notify(new, self.thread)
         self.notify(new, self.thread)
         self.serve(new, "duplicate")
         self.ping(upgraded)
-        upgraded.stdin.close()
-        self.exit_process(upgraded)
 
     @staticmethod
     def notify(peer: Peer, thread: str):

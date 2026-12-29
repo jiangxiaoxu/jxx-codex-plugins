@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Thread Error Recovery</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page: var(--color-background-primary, light-dark(#fff, #181818));
+      --surface: var(--color-background-secondary, light-dark(#f7f7f7, #212121));
+      --ink: var(--color-text-primary, light-dark(#1a1c1f, #ededed));
+      --muted: var(--color-text-secondary, light-dark(#5e6165, #b4b4b4));
+      --line: var(--color-border-secondary, color-mix(in srgb, var(--ink) 13%, transparent));
+      --success: light-dark(#087459, #57d8b5);
+      --warning: light-dark(#935800, #f0bd62);
+      --danger: light-dark(#b42325, #ff908a);
+      background: var(--page);
+      color: var(--ink);
+      font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+      overflow-wrap: anywhere;
+    }
+    :root[data-theme="light"] { color-scheme: light; }
+    :root[data-theme="dark"] { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body, h1, h2, p, dl, dd, ol { margin: 0; }
+    main { max-width: 880px; margin: auto; padding: clamp(14px, 4vw, 32px); }
+    header, .row, .actions, button, #status { display: flex; align-items: center; gap: 8px; }
+    .row, .actions { flex-wrap: wrap; }
+    header, .row { justify-content: space-between; }
+    h1 { font-size: 1.4rem; letter-spacing: -.025em; }
+    h2 { font-size: 1.06rem; font-weight: 600; }
+    button {
+      color: inherit; background: var(--page); border: 1px solid var(--line);
+      border-radius: 8px; padding: 6px 11px; font: inherit; font-weight: 500;
+      cursor: var(--cursor-interaction, pointer);
+    }
+    button:not(:disabled):hover { background: color-mix(in srgb, var(--ink) 8%, var(--page)); }
+    button:disabled { opacity: .45; cursor: default; }
+    button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+    svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    #refresh { border-color: transparent; padding: 8px; }
+    #refresh svg { width: 18px; height: 18px; }
+    #listener { margin: 18px 0 26px; padding: clamp(14px, 3vw, 22px); background: var(--surface); border-radius: 14px; }
+    #status { font-size: 1.22rem; font-weight: 600; letter-spacing: -.015em; gap: 10px; }
+    #status::before, li::before {
+      content: ""; display: block; border-radius: 50%; background: var(--tone, var(--muted));
+      width: 9px; height: 9px; flex: none;
+    }
+    #status::before { margin-left: 3px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--tone, var(--muted)) 13%, transparent); }
+    [data-state="listening"], [data-state="connected"], [data-state="resumed"] { --tone: var(--success); }
+    [data-state="connecting"], [data-state="disconnected"], [data-state="starting"] { --tone: var(--warning); }
+    [data-state="error"] { --tone: var(--danger); }
+    p, dt, time, code, #updated { color: var(--muted); font-size: .92rem; }
+    #message { margin-top: 7px; }
+    #error { color: var(--danger); margin-top: 12px; }
+    dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+    dd, time, #updated { font-variant-numeric: tabular-nums; }
+    dd { margin-top: 3px; font-weight: 500; }
+    ol { list-style: none; padding: 0; }
+    li { display: grid; grid-template-columns: 8px 1fr; gap: 12px; padding: 14px 0; }
+    li + li { border-top: 1px solid var(--line); }
+    li::before { width: 7px; height: 7px; margin-top: 7px; }
+    strong { font-weight: 600; }
+    li p { margin-top: 3px; }
+    code { display: block; font-size: .84rem; margin-top: 5px; user-select: all; }
+    #empty { padding: 18px 0; }
+    @media (max-width: 440px) {
+      #listener > .row { flex-direction: column; align-items: start; gap: 12px; }
+      h1 { font-size: 1.18rem; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Thread Error Recovery</h1>
+    <button id="refresh" aria-label="Refresh status" title="Refresh status">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-.6 6M20 4v6h-6"/></svg>
+    </button>
+  </header>
+  <section id="listener" aria-label="Recovery listener">
+    <div class="row">
+      <h2 id="status" role="status">Checking status…</h2>
+      <div class="actions">
+        <button id="start" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l13-8Z"/></svg>Start</button>
+        <button id="stop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Stop</button>
+        <button id="restart" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.2 8.2 0 1 1 .6 6M4 4v6h6"/></svg>Restart</button>
+      </div>
+    </div>
+    <p id="message"></p>
+    <p id="error" role="alert" hidden></p>
+    <dl>
+      <div><dt>PID</dt><dd id="pid">—</dd></div>
+      <div><dt>Version</dt><dd id="version">—</dd></div>
+      <div><dt>Uptime</dt><dd id="uptime">—</dd></div>
+    </dl>
+  </section>
+  <section aria-labelledby="activity">
+    <div class="row"><h2 id="activity">Recent activity</h2><span id="updated"></span></div>
+    <ol id="history"></ol>
+    <p id="empty" hidden>No events in this session.</p>
+  </section>
+</main>
+<script>
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const host = window.parent;
+  const pending = new Map();
+  const labels = {
+    listening: "Listening", connecting: "Connecting", disconnected: "Disconnected",
+    stopped: "Stopped", starting: "Starting", error: "Error", connected: "Connected",
+    checking: "Checking thread", compacting: "Compacting context", resuming: "Resuming thread",
+    resumed: "Resume requested", skipped: "Recovery skipped"
+  };
+  let sequence = 0, connected = false, busy = false, closed = false;
+  let revision = 0;
+  let startedAt = 0, lastHistory, poll, observer;
+  const send = fields => host.postMessage({jsonrpc: "2.0", ...fields}, "*");
+  function request(method, params) {
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error("Codex did not respond. Refresh to check the listener."));
+      }, method === "ui/initialize" ? 10000 : 60000);
+      pending.set(id, {resolve, reject, timer});
+      send({id, method, params});
+    });
+  }
+
+  const styleKeys = new Set();
+  function context(value) {
+    const root = document.documentElement;
+    const theme = value?.theme;
+    const vars = value?.styles?.variables;
+    if (vars || (theme && theme !== root.dataset.theme)) {
+      for (const key of styleKeys) root.style.removeProperty(key);
+      styleKeys.clear();
+      for (const [key, val] of Object.entries(vars ?? {})) {
+        if (!key.startsWith("--") || typeof val !== "string") continue;
+        root.style.setProperty(key, val);
+        styleKeys.add(key);
+      }
+    }
+    if (theme === "light" || theme === "dark") root.dataset.theme = theme;
+  }
+
+  window.addEventListener("message", ({source, data}) => {
+    if (source !== host || data?.jsonrpc !== "2.0") return;
+    if (data.method === "ui/notifications/host-context-changed") {
+      context(data.params);
+    } else if (data.method === "ui/resource-teardown" || data.method === "ping") {
+      if (data.method === "ui/resource-teardown") {
+        closed = true;
+        clearTimeout(poll);
+        clearInterval(clock);
+        observer?.disconnect();
+        for (const item of pending.values()) clearTimeout(item.timer);
+        pending.clear();
+      }
+      send({id: data.id, result: {}});
+    } else if (!data.method && pending.has(data.id)) {
+      const {resolve, reject, timer} = pending.get(data.id);
+      pending.delete(data.id);
+      clearTimeout(timer);
+      if (data.error) reject(new Error(data.error.message));
+      else resolve(data.result);
+    }
+  });
+
+  function uptime() {
+    const seconds = Math.max(0, Math.floor(Date.now() / 1000) - startedAt);
+    const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+    $("uptime").textContent = !startedAt ? "—" : hours >= 24
+      ? Math.floor(hours / 24) + "d " + hours % 24 + "h"
+      : hours ? hours + "h " + minutes % 60 + "m" : minutes + "m " + seconds % 60 + "s";
+  }
+  const clock = setInterval(uptime, 1000);
+
+  function append(parent, tag, text) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+
+  function historyRows(events) {
+    const key = JSON.stringify(events);
+    if (key === lastHistory) return;
+    lastHistory = key;
+    $("empty").hidden = events.length > 0;
+    $("history").replaceChildren();
+    for (const item of events) {
+      const row = append($("history"), "li", "");
+      row.dataset.state = item.event;
+      const body = append(row, "div", "");
+      const heading = append(body, "div", "");
+      heading.className = "row";
+      append(heading, "strong", labels[item.event] ?? item.event);
+      const date = new Date(item.at * 1000);
+      const time = append(heading, "time", date.toLocaleTimeString());
+      time.title = date.toLocaleString();
+      time.dateTime = date.toISOString();
+      if (item.detail) append(body, "p", item.detail);
+      if (item.threadId) append(body, "code", item.threadId);
+    }
+  }
+
+  function render(state) {
+    $("status").dataset.state = state.status;
+    $("status").textContent = labels[state.status] ?? state.status;
+    $("message").textContent = state.status === "listening" ? "Watching for errors in main Codex threads."
+      : state.status === "connecting" ? "Connecting to the local Codex server."
+      : state.message || "";
+    $("start").hidden = !!state.pid;
+    $("stop").hidden = $("restart").hidden = !state.pid;
+    $("pid").textContent = state.pid || "—";
+    $("version").textContent = state.version || "—";
+    startedAt = state.startedAt;
+    uptime();
+    historyRows(state.history ?? []);
+    $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  }
+
+  async function refresh(action) {
+    // Controls take priority over an in-flight poll. Ignore the obsolete reply
+    // even if the host delivers it after the control result.
+    if (closed || (busy && !action)) return;
+    const current = ++revision;
+    busy = true;
+    clearTimeout(poll);
+    $("refresh").disabled = true;
+    if (action) {
+      $("status").textContent = {start: "Starting…", stop: "Stopping…", restart: "Restarting…"}[action];
+      $("message").textContent = "";
+      for (const button of document.querySelectorAll(".actions button")) button.disabled = true;
+    }
+    try {
+      if (!connected) {
+        const result = await request("ui/initialize", {
+          appInfo: {name: "thread-error-recovery", version: "1"},
+          appCapabilities: {availableDisplayModes: ["inline", "fullscreen"]},
+          protocolVersion: "2026-01-26"
+        });
+        context(result.hostContext);
+        send({method: "ui/notifications/initialized"});
+        connected = true;
+        observer = new ResizeObserver(([{target}]) => {
+          const rect = target.getBoundingClientRect();
+          send({method: "ui/notifications/size-changed", params: {width: Math.ceil(rect.width), height: Math.ceil(rect.height)}});
+        });
+        observer.observe(document.querySelector("main"));
+      }
+      const result = await request("tools/call", action
+        ? {name: "recovery_control", arguments: {action}}
+        : {name: "recovery_status", arguments: {}});
+      if (closed || current !== revision) return;
+      if (result?.isError || !result?.structuredContent)
+        throw new Error(result?.content?.[0]?.text || "Listener status unavailable.");
+      render(result.structuredContent);
+      $("error").hidden = true;
+    } catch (error) {
+      if (closed || current !== revision) return;
+      $("error").textContent = error.message;
+      $("error").hidden = false;
+      $("status").textContent = "Status unavailable";
+      $("status").dataset.state = "error";
+      $("message").textContent = "";
+      $("start").hidden = $("stop").hidden = $("restart").hidden = true;
+      startedAt = 0;
+      uptime();
+    } finally {
+      if (!closed && current === revision) {
+        busy = false;
+        for (const button of document.querySelectorAll("button")) button.disabled = false;
+        if (connected && !document.hidden) poll = setTimeout(() => refresh(), 3000);
+      }
+    }
+  }
+
+  for (const action of ["start", "stop", "restart"]) $(action).onclick = () => refresh(action);
+  $("refresh").onclick = () => refresh();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(poll);
+    else refresh();
+  });
+  refresh();
+</script>
+</body>
+</html>

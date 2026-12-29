@@ -12,17 +12,18 @@ import select
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
+import time
 import unittest
 
 PLUGIN = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PLUGIN / "scripts"))
-from daemon import bind_uds, open_uds
-
-
 TIMEOUT = 10
 MANIFEST = Path(".codex-plugin/plugin.json")
+EXE = Path("bin/Thread-Error-Recovery.exe")
+
+# Windows CPython cannot encode sockaddr_un.
+_bind = ctypes.WinDLL("ws2_32", use_last_error=True).bind
+_bind.argtypes = (ctypes.c_size_t, ctypes.c_char_p, ctypes.c_int)
 
 # Windows CPython's socket.accept() cannot decode the AF_UNIX peer address.
 # Ask Winsock for just the connected socket.
@@ -63,17 +64,57 @@ class Peer:
         mask = self._read(4)
         return json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(self._read(size))))
 
+    def expect_closed(self):
+        try:
+            if self.reader.read(1):
+                raise AssertionError("Unexpected traffic after shutdown")
+        except ConnectionResetError:
+            pass
+
 
 class Harness(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ta-")))
         control = self.home / "app-server-control"
         control.mkdir()
-        self.listener = self.enterContext(open_uds())
-        bind_uds(self.listener, control / "app-server-control.sock")
-        self.listener.listen(8)
+        self.endpoint = control / "app-server-control.sock"
+        self.listen()
         self.reader = self.enterContext(ThreadPoolExecutor(max_workers=1))
         self.sequence = 0
+        self.configure(True)
+        self.clients = []
+        self.root = self.install("plugin", json.loads((PLUGIN / MANIFEST).read_bytes())["version"])
+
+    def listen(self):
+        self.listener = self.enterContext(socket.socket(1, socket.SOCK_STREAM))
+        path = str(self.endpoint).encode()
+        self.assertLess(len(path), 108)
+        address = b"\x01\x00" + path + b"\x00"
+        if _bind(self.listener.fileno(), address, len(address)) != 0:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.listener.listen(8)
+
+    def configure(self, enabled):
+        data = "" if enabled is None else (
+            '[plugins."thread-error-recovery@jxx-codex-plugins"]\n'
+            f'enabled = {str(enabled).lower()}\n'
+        )
+        (self.home / "config.toml").write_text(data, encoding="utf-8")
+
+    def tearDown(self):
+        # Keep the simulated socket open until the independent listener exits.
+        stopped = False
+        try:
+            for client in reversed(self.clients):
+                if client.poll() is None and not client.stdin.closed:
+                    result = self.control(client, "stop")
+                    self.assertEqual(result["status"], "stopped", result)
+                    stopped = True
+                    break
+        finally:
+            if not stopped:
+                self.configure(False)
+                time.sleep(2)  # Even if all clients died, allow the config poll to run.
 
     def install(self, name: str, version: str) -> Path:
         root = self.home / name
@@ -82,30 +123,49 @@ class Harness(unittest.TestCase):
         manifest["version"] = version
         (root / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
         shutil.copyfile(PLUGIN / ".mcp.json", root / ".mcp.json")
-        shutil.copytree(PLUGIN / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        (root / EXE).parent.mkdir()
+        shutil.copyfile(PLUGIN / EXE, root / EXE)
         return root
 
-    def start(self, root: Path, cwd: Path | None = None) -> subprocess.Popen:
+    def start(self, root: Path | None = None, cwd: Path | None = None, *, modern=False, job=None) -> subprocess.Popen:
+        root = root or self.root
         manifest = json.loads((root / MANIFEST).read_bytes())
         entry = json.loads((root / manifest["mcpServers"]).read_bytes())["mcpServers"]["thread-error-recovery"]
-        args = entry["args"]
-        if cwd is not None:
-            args[-1] = str(root / args[-1])
-        env = dict(os.environ, CODEX_HOME=str(self.home), CODEX_SQLITE_HOME=str(self.home))
+        self.assertEqual(Path(entry["command"]), EXE)
+        self.assertIn("CODEX_HOME", entry["env_vars"])
+        env = {**os.environ, **entry.get("env", {}), "CODEX_HOME": str(self.home), "CODEX_SQLITE_HOME": str(self.home)}
         env.pop("CODEX_THREAD_ID", None)
         process = self.enterContext(subprocess.Popen(
-            [entry["command"], *args], cwd=cwd or root / entry["cwd"], env=env,
+            [root / entry["command"], *entry.get("args", [])], cwd=cwd or root / entry["cwd"], env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
         ))
         self.addCleanup(process.kill)
-        init = self.mcp(process, "initialize", {"protocolVersion": "2025-11-25"})
-        self.assertEqual(init["serverInfo"]["name"], "thread-error-recovery")
-        self.assertEqual(init["serverInfo"]["version"], manifest["version"])
-        print('{"jsonrpc":"2.0","method":"notifications/initialized"}', file=process.stdin, flush=True)
+        if job is not None:
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            if not kernel.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(process._handle)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        if modern:
+            self.assertEqual(entry["env"]["CODEX_MCP_PROTOCOL_VERSION"], "2026-07-28")
+            init = self.mcp(process, "server/discover")
+            self.assertEqual(init["resultType"], "complete")
+            self.assertIn("2026-07-28", init["supportedVersions"])
+            info = init["_meta"]["io.modelcontextprotocol/serverInfo"]
+        else:
+            init = self.mcp(process, "initialize", {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            })
+            info = init["serverInfo"]
+            print('{"jsonrpc":"2.0","method":"notifications/initialized"}', file=process.stdin, flush=True)
+        self.clients.append(process)
+        self.assertEqual(info["name"], "thread-error-recovery")
+        self.assertEqual(info["version"], manifest["version"])
+        self.assertIn("tools", init["capabilities"])
+        self.assertIn("resources", init["capabilities"])
         return process
 
-    def mcp(self, process, method: str, params: dict | None = None) -> dict:
+    def mcp(self, process, method: str, params: dict | None = None, *, error=None) -> dict:
         self.sequence += 1
         message = {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params or {}}
         print(json.dumps(message), file=process.stdin, flush=True)
@@ -115,20 +175,39 @@ class Harness(unittest.TestCase):
             self.fail(f"Missing MCP response to {method}: {process.stderr.read()}")
         reply = json.loads(line)
         self.assertEqual(reply["id"], self.sequence)
+        if error is not None:
+            self.assertEqual(reply["error"]["code"], error)
+            return reply["error"]
         self.assertIsInstance(reply.get("result"), dict, reply)
         return reply["result"]
 
     def ping(self, process):
         self.mcp(process, "ping")
 
-    def exit_process(self, process, allow_errors=False) -> str:
+    def call(self, process, name, **arguments):
+        result = self.mcp(process, "tools/call", {"name": name, "arguments": arguments})
+        self.assertFalse(result.get("isError"), result)
+        return result["structuredContent"]
+
+    def control(self, process, action):
+        return self.call(process, "recovery_control", action=action)
+
+    def status(self, process, expected="listening"):
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            result = self.call(process, "recovery_status")
+            if result["status"] == expected:
+                return result
+            self.assertLess(time.monotonic(), deadline, result)
+            time.sleep(0.1)
+
+    def exit_process(self, process):
+        process.stdin.close()
         process.wait(TIMEOUT)
-        errors = process.stderr.read()
+        errors = self.reader.submit(process.stderr.read).result(TIMEOUT)
         self.assertEqual(process.returncode, 0, errors)
-        if not allow_errors:
-            self.assertEqual(errors, "")
-        self.assertEqual(process.stdout.read(), "")
-        return errors
+        self.assertEqual(errors, "")
+        self.assertEqual(self.reader.submit(process.stdout.read).result(TIMEOUT), "")
 
     def assert_standby(self):
         self.assertFalse(select.select([self.listener], [], [], 0.6)[0], "Extra daemon connection")

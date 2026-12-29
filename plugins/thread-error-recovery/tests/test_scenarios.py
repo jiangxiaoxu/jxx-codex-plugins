@@ -1,12 +1,17 @@
+import select
 import time
-import unittest
 from dataclasses import dataclass, field
-from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from support import PLUGIN, Harness
-from state import Check
-from watcher import IDLE_WAIT_MS, PROMPT, Watcher
+from support import Harness
+
+PROMPT = """请用 $thread-memory 恢复当前线程的上下文，从中断处继续完成任务。
+
+查看 memory overview 和相关主题笔记，用 windows 和 transcript 从中断处往前跨窗口回读，按需用 search 和 read 补查原始记录。以最新有效指令为准，核对目标、约束和验收要求。
+
+结合工作区、执行结果和进行中的任务核实进度，避免重复操作。涉及多 Agent 时查阅 Board 核对分工和交接。
+
+在原有权限和限制内直接续做、验证并交付，无需例行确认。已完成则给出结果，确实受阻时说明原因和所需信息。"""
 
 
 def new_id():
@@ -46,6 +51,9 @@ class Conversation:
             "source": {"subAgent": "review"} if self.name == "subagent" else "vscode",
             "parentThreadId": parent if self.name == "child" else None,
             "attachedToThreadId": parent if self.name == "attached" else None,
+            "threadSource": "automation" if self.name == "automation" else "user",
+            "canAcceptDirectInput": self.name != "indirect",
+            "agentRole": "worker" if self.name == "worker" else None,
             "ephemeral": self.name == "ephemeral",
             "status": {"type": "active" if busy else status, "activeFlags": []},
         }
@@ -98,32 +106,9 @@ class Conversation:
         return [*data, original]
 
 
-class IdleWaitTests(unittest.TestCase):
-    def test_busy_deadline_does_not_slide_or_extend_compaction(self):
-        case = Conversation("busy_after", compacted=True)
-        watcher = Watcher(PLUGIN, 0)
-        server = Mock()
-        watcher._latest = lambda server, thread, view, limit=1: case.turns(view, 1)[:limit]
-        watcher._main_status = Mock(return_value="active")
-        for remaining in (180_000, 750):
-            check = Check(1000, 1000 + remaining, 1, case.failure)
-            deadline = 1000 + min(remaining, IDLE_WAIT_MS)
-            with patch("watcher.now_ms") as clock:
-                for now in range(1000, deadline, 500):
-                    clock.return_value = now
-                    check = watcher._check_compaction(server, case.id, check)
-                    self.assertEqual(check.deadline, deadline)
-                    self.assertEqual(check.due, min(now + 500, deadline))
-                clock.return_value = deadline
-                self.assertIsNone(watcher._check_compaction(server, case.id, check))
-        server.request.assert_not_called()
-
-
 class Scenarios(Harness):
     def test_main_thread_failures(self):
-        process = self.start(PLUGIN)
-        # MCP discovery remains responsive while the daemon handshake is pending.
-        self.assertEqual(self.mcp(process, "tools/list")["tools"], [])
+        process = self.start()
         peer = self.accept()
         now = int(time.time())
 
@@ -134,11 +119,15 @@ class Scenarios(Harness):
             })
 
         final = Conversation("final", 1)
+        success = Conversation("success", 1)
         cases = [
             Conversation("subagent"),
             Conversation("child"),
             Conversation("attached"),
             Conversation("ephemeral"),
+            Conversation("indirect"),
+            Conversation("automation"),
+            Conversation("worker"),
             Conversation("busy"),
             Conversation("stale"),
             Conversation("other_error"),
@@ -151,13 +140,14 @@ class Scenarios(Harness):
             Conversation("busy_after", 1),
             Conversation("other_turn", 1),
             Conversation("superseded", 2),
-            Conversation("success", 1),
+            success,
         ]
         threads = {case.id: case for case in [*cases, final]}
         for case in cases:
             notify(case)
 
         deadline = time.monotonic() + 30
+        busy_since = None
         while not final.reported:
             self.assertLess(time.monotonic(), deadline, "Waiting for the final report")
             request = peer.receive()
@@ -165,6 +155,9 @@ class Scenarios(Harness):
             case = threads[params["threadId"]]
             if method == "thread/read":
                 result = {"thread": case.thread(final.id)}
+                if case.name == "busy_after" and case.compacted:
+                    busy_since = busy_since or time.monotonic()
+                    self.assertLess(time.monotonic() - busy_since, 5.5, "Idle deadline kept sliding")
             elif method == "thread/turns/list":
                 limit = params["limit"]
                 self.assertIn(limit, (1, 2))
@@ -200,7 +193,13 @@ class Scenarios(Harness):
 
             if method == "turn/start" and case.name == "success":
                 notify(case)  # The report itself failed. It must not trigger a loop.
-                # A separate turn/completed signal lets earlier notifications finish.
+                self.assertIsNotNone(busy_since)
+            # Continue serving checks until after the five-second idle deadline.
+            # A separate final notification is a barrier for any remaining retries.
+            if success.reported and not final.read:
+                remaining = max(0, busy_since + 6 - time.monotonic())
+                if select.select([peer.sock], [], [], remaining)[0]:
+                    continue
                 peer.send({
                     "method": "turn/completed",
                     "params": {
@@ -213,6 +212,6 @@ class Scenarios(Harness):
             self.assertTrue(case.read, case.name)
             self.assertEqual(case.attempts, case.expected_attempts, case.name)
         self.ping(process)
-        process.stdin.close()
-        errors = self.exit_process(process, allow_errors=True)
-        self.assertEqual(errors.splitlines(), ["Codex rejected thread/compact/start."] * 2)
+        history = self.status(process)["history"]
+        self.assertIn(("resumed", success.id), {(e["event"], e["threadId"]) for e in history})
+        self.assertLessEqual(len(history), 50)
