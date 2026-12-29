@@ -1,13 +1,13 @@
 {
   "name": "thread-error-recovery",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "mcpServers": "./.mcp.json",
-  "description": "Thread Error Recovery helps Codex restore context and resume unfinished work after errors.",
+  "description": "Recover from errors and resume work.",
   "author": { "name": "jiangxiaoxu" },
   "interface": {
     "displayName": "Thread Error Recovery",
-    "shortDescription": "Recover from errors · Install Thread Memory first",
-    "longDescription": "Thread Memory (thread-memory) must be installed before you install Thread Error Recovery.  it asks Codex to review Thread Memory notes and conversation history, verify progress and resume unfinished work.",
+    "shortDescription": "Recover from errors and resume work.",
+    "longDescription": "Recover from errors and resume work.",
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "composerIcon": "./assets/thread-error-recovery-icon.png",
