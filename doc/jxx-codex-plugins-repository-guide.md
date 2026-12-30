@@ -32,7 +32,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Thread Memory panel and cleanup | `plugins/thread-memory/panel/`, its bundled resources in `panel/assets/`, and `.mcp.json`. |
 | Rollout inspection, search, recovery, and attachment export | `plugins/thread-memory/cli/`, the Thread Memory skill and references, and plugin tests. |
 | Thread Memory thumbnail decoding and encoding | `plugins/thread-memory/imaging/`, the CLI's `ThumbnailNative.cs`, and `tests/verify-media.cs`. |
-| Unarchived thread trees, Board and activity timeline | [Thread Tree](thread-tree.md) uses `src/ThreadIndex.cs` for spawn relationships, `src/Board.cs` for local messages, `src/Activity*.cs` and `src/Notifications.cs` for recorded events, `src/Panel.cs` and `src/Snapshots.cs` for the MCP App and snapshot delivery, and `panel/` for the views. |
+| Unarchived thread trees, Board and activity timeline | [Thread Tree](thread-tree.md) uses `src/ThreadIndex.cs` for spawn relationships, `src/Board.cs` for local messages, `src/Activity*.cs` and `src/Notifications.cs` for recorded events, and `src/Panel.cs` and `src/Snapshots.cs` for the MCP App and snapshot delivery. In `panel/`, `app.js` connects the tree, `board.js` and `timeline.js`. `relations.js` builds message details from the loaded histories. |
 
 ## Validation Routing
 

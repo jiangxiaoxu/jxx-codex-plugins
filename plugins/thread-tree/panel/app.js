@@ -1,3 +1,25 @@
+const glyphs = {
+  branch: "M5 8v8q0 4 4 4h7M5 8q0 3 4 3h7M2 2h6v6H2zM16 8h6v6h-6zM16 17h6v6h-6z",
+  right: "M9 5l7 7-7 7",
+  chat: "M5 4h14a2 2 0 012 2v10a2 2 0 01-2 2h-9l-6 4v-4a2 2 0 01-1-2V6a2 2 0 012-2z",
+  bell: "M5 10a7 7 0 0 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7M10 21h4",
+  focus: "M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5M9 9h6v6H9z",
+  info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7.5v.2",
+  members: "M14 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16 4a3.5 3.5 0 0 1 0 6.8M17 13a5 5 0 0 1 5 5v2",
+  route: "M4 12h3c6 0 4-7 10-7h3M16 1l4 4-4 4M7 12c6 0 4 7 10 7h3m-4-4 4 4-4 4",
+  close: "M6 6l12 12M18 6 6 18",
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", glyphs[name]);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(path);
+  return svg;
+}
+
 (() => {
   const $ = id => document.getElementById(id);
   const host = window.parent;
@@ -8,29 +30,12 @@
   let nodes, authors, subscriptions, unassigned, dateFormat;
   const folded = new Set();
   const focusHistory = new Map();
-  const glyphs = {
-    branch: "M5 8v8q0 4 4 4h7M5 8q0 3 4 3h7M2 2h6v6H2zM16 8h6v6h-6zM16 17h6v6h-6z",
-    right: "M9 5l7 7-7 7",
-    chat: "M5 4h14a2 2 0 012 2v10a2 2 0 01-2 2h-9l-6 4v-4a2 2 0 01-1-2V6a2 2 0 012-2z",
-    bell: "M5 10a7 7 0 0 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7M10 21h4",
-    focus: "M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5M9 9h6v6H9z",
-  };
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (text != null) node.textContent = text;
     return node;
-  }
-
-  function icon(name) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    const path = document.createElementNS(svg.namespaceURI, "path");
-    path.setAttribute("d", glyphs[name]);
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("aria-hidden", "true");
-    svg.append(path);
-    return svg;
   }
 
   function action(name, label, glyph) {
@@ -94,6 +99,7 @@
     const top = $("tree-scroll").scrollTop;
     focusHistory.clear();
     if (changed) {
+      setLevels(false);
       folded.clear();
       beforeSearch = null;
       located = null;
@@ -106,6 +112,7 @@
     $("selection").hidden = !root;
     $("empty").hidden = !!root;
     if (!root) {
+      setDirectory(true);
       $("workspace").classList.remove("viewing");
       $("tree").replaceChildren();
       $("trail").replaceChildren();
@@ -180,7 +187,8 @@
       optOuts: indexTargets(snapshot.board.optOuts), capturedAt: snapshot.capturedAt, activity: root.activity,
       notifyKind(post, node) {
         if (!node.path || !post.notifiedPaths) return "unknown";
-        return post.notifiedPaths.includes(node.path) ? "named" : "subscription";
+        if (!post.notifiedPaths.includes(node.path)) return "subscription";
+        return nodeAt(node.path, post.createdAt)?.id === node.id ? "named" : "unknown";
       },
     };
     board.render(data);
@@ -193,6 +201,7 @@
       ? t("Board counts are incomplete.", "Board 统计仅包含可读取的部分数据。")
       : t("Board data unavailable.", "Board 数据不可用。");
     renderTree();
+    if (!$("levels").hidden) setLevels(!$("show-levels").disabled);
     $("tree-scroll").scrollTop = changed ? 0 : top;
   }
 
@@ -205,7 +214,7 @@
   }
 
   // Activity is loaded only from an explicit action. Never merge replies from an older snapshot.
-  async function loadActivity(ids) {
+  async function loadActivity(ids, source) {
     const owner = root;
     const records = owner.activity;
     const agentIds = ids.filter(id => !records.has(id));
@@ -220,6 +229,9 @@
         found.set(record.agentId, record);
         if (!record.unavailable) records.set(record.agentId, record);
       }
+      // A manual read can finish after the user has moved to the other tab.
+      if (source === board && !$("timeline-view").hidden) timeline.resume();
+      if (source === timeline && !$("board-view").hidden) board.resume();
     }
     return ids.map(id => records.get(id) ?? found.get(id) ?? { agentId: id, unavailable: true, items: [], changes: [] });
   }
@@ -254,7 +266,7 @@
     }
     located = node.id;
     renderTree(branch);
-    const target = $("tree").querySelector(".located > .node .inspect");
+    const target = $("tree").querySelector(".located > .node .related");
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
   }
@@ -285,7 +297,7 @@
     li.classList.toggle("matched", !!match);
     const line = el("div", "node");
     li.append(line);
-    if (node.size && node !== focus && !search) {
+    if (open !== null && node !== focus && !search) {
       const toggle = action("toggle", t("Toggle branch", "展开或折叠分支") + " " + label(node), "right");
       toggle.setAttribute("aria-expanded", open);
       line.append(toggle);
@@ -296,8 +308,8 @@
     }
     const parent = nodes.get(node.parentId);
     const source = parent && t("Delegated by ", "派发者 · ") + parent.titleForBoard;
-    const inspect = action("inspect", [node.titleForBoard, source, node.id].filter(Boolean).join("\n"));
-    inspect.setAttribute("aria-haspopup", "dialog");
+    const identity = el("div", "node-identity");
+    const related = action("related", [t("Related messages", "相关消息"), node.titleForBoard, source, node.id].filter(Boolean).join("\n"));
     const name = el("span", "name", label(node));
     if (node.disambiguation) name.append(el("small", "", node.disambiguation));
     let roleName = node === root ? t("Main", "主线程") : node.role;
@@ -307,19 +319,23 @@
       name.append(el("small", "hit", caption + " · " + match));
       if (match === node.role) roleName = "";
     }
-    inspect.append(name);
+    related.append(name);
+    identity.append(related);
     if (roleName) {
       const role = el("span", "role", roleName);
       role.dataset.role = node === root ? "root" : node.role;
-      inspect.append(role);
+      identity.append(role);
     }
-    line.append(inspect);
+    const inspect = action("inspect", t("Agent details", "节点详情") + " · " + node.titleForBoard, "info");
+    inspect.setAttribute("aria-haspopup", "dialog");
+    identity.append(inspect);
     if (node.size && node !== focus) {
-      const count = el("span", "descendants", "+" + node.size);
-      count.title = t("All descendants", "全部后代");
-      line.append(count, action("focus-branch", t("Focus branch", "聚焦分支") + " " + label(node), "focus"));
+      const focusButton = action("focus-branch", t("Focus branch", "聚焦分支") + " · " + label(node) +
+        t(" · Descendants: ", " · 后代数 ") + node.size, "focus");
+      focusButton.prepend(el("span", "descendants", "+" + node.size));
+      identity.append(focusButton);
     }
-    line.append(el("span", "spacer"));
+    line.append(identity);
     function metric(name, title, icon, count) {
       const button = action(name, title + " · " + node.titleForBoard + " (" + count + ")", icon);
       button.append(String(count));
@@ -327,10 +343,13 @@
     }
     const posts = node.posts + node.replies;
     const sub = subscriptions?.get(node.id);
-    line.append(posts ? metric("posts", t("Board messages", "查看发言"), "chat", posts) : el("span", "blank-stat"));
+    line.append(posts ? metric("posts", t("Board messages", "查看发言"), "chat", posts) : el("span", "blank-stat", "—"));
     line.append(sub ? metric("subscriptions", t("Current subscriptions", "查看当前订阅"), "bell",
-      sub.channels.length + sub.threads.length) : el("span", "blank-stat"));
-    const date = el("time", "", time(node.createdAt));
+      sub.channels.length + sub.threads.length) : el("span", "blank-stat", "—"));
+    const date = el("time");
+    const stamp = time(node.createdAt);
+    if (node.createdAt) date.append(el("span", "day", stamp.slice(0, 6)), stamp.slice(6));
+    else date.textContent = stamp;
     date.title = time(node.createdAt, true);
     line.append(date);
     return li;
@@ -342,11 +361,18 @@
     const search = $("agent-search").value.trim().toLowerCase();
     const matches = new Map(), visible = new Set();
     const subtree = [focus];
+    const branchFilter = $("only-branches");
+    branchFilter.disabled = !!search;
+    const branchesOnly = !search && branchFilter.checked;
+    const expandable = new Set();
     let branches = 0;
     for (const node of subtree) {
       for (const child of node.children) subtree.push(child);
       if (node === focus) continue;
-      if (node.size) branches++;
+      if (node.size) {
+        branches++;
+        if (!branchesOnly || node.children.some(child => child.size)) expandable.add(node);
+      }
       const match = search && [node.nickname, node.role, node.id, node.path].find(v => v?.toLowerCase().includes(search));
       if (match) {
         matches.set(node, match);
@@ -354,12 +380,8 @@
       }
     }
 
-    $("branches").hidden = focus.children.length <= pageSize;
-    const branchFilter = $("only-branches");
-    branchFilter.disabled = !!search;
-    if ($("branches").hidden) branchFilter.checked = false;
     const direct = search ? focus.children.filter(n => visible.has(n))
-      : branchFilter.checked ? focus.children.filter(n => n.size) : focus.children;
+      : branchesOnly ? focus.children.filter(n => n.size) : focus.children;
     const pageCount = Math.ceil(direct.length / pageSize);
     if (reveal) page = Math.floor(direct.indexOf(reveal) / pageSize);
     page = Math.max(0, Math.min(page, pageCount - 1));
@@ -380,27 +402,26 @@
       const count = matches.size === 1 ? "1 match" : matches.size + " matches";
       summary = t(count + " · ancestors included", "匹配 " + matches.size + " 个代理 · 保留上级路径");
     } else if (branchFilter.checked) {
-      const total = focus.size - (focus.children.length - direct.length);
-      summary = t(direct.length + " of " + focus.children.length + " direct · " + total + " total",
-        "直属分支 " + direct.length + " / " + focus.children.length + " · 共 " + total + " 个子代理");
+      summary = t(direct.length + " of " + focus.children.length + " direct · " + branches + " branches",
+        "直属分支 " + direct.length + " / " + focus.children.length + " · 共 " + branches + " 个分支");
     } else {
       const levels = focus.height === 1 ? "1 level" : focus.height + " levels";
       summary = t(direct.length + " direct · " + focus.size + " total · " + levels,
         "直属 " + direct.length + " 个 · 共 " + focus.size + " 个子代理 · 最深 " + focus.height + " 层");
     }
     $("tree-summary").textContent = (focus === root ? "" : t("Branch · ", "当前分支 · ")) + summary;
-    $("expand-all").disabled = $("collapse-all").disabled = !branches || !!search;
+    $("expand-all").disabled = $("collapse-all").disabled = !expandable.size || !!search;
     const tree = $("tree");
     const first = row(focus, true, null, search);
     const queue = [[first, direct.slice(start, start + pageSize)]];
     for (const [parent, children] of queue) {
       const list = el("ul");
       for (const child of children) {
-        if (search && !visible.has(child)) continue;
-        const open = !!search || !folded.has(child.id);
+        if ((search && !visible.has(child)) || (branchesOnly && !child.size)) continue;
+        const open = expandable.has(child) ? !!search || !folded.has(child.id) : null;
         const item = row(child, open, matches.get(child), search);
         list.append(item);
-        if (open && child.size) queue.push([item, child.children]);
+        if (open) queue.push([item, child.children]);
       }
       if (list.childElementCount) parent.append(list);
     }
@@ -411,7 +432,10 @@
       : t("This thread has no unarchived subagents.", "该线程没有未归档的子代理。");
   }
 
-  function levels() {
+  function setLevels(open) {
+    $("levels").hidden = !open;
+    $("show-levels").setAttribute("aria-expanded", open);
+    if (!open) return;
     const rows = Array.from({length: root.height + 1}, () => ({
       count: 0, speakers: 0, subscribed: 0, posts: 0, replies: 0,
     }));
@@ -442,7 +466,7 @@
     if (unassigned) notes.push(t(unassigned + " messages had no unique author match.", "有 " + unassigned + " 条消息无法唯一对应到节点，未计入表格。"));
     if (!subscriptions) notes.push(t("Subscription data unavailable.", "暂无订阅数据。"));
     $("unassigned").textContent = notes.join(" ");
-    $("levels").showModal();
+    $("levels").scrollTop = 0;
   }
 
   function inspect(node) {
@@ -513,13 +537,24 @@
   }
 
   $("close-details").onclick = () => $("details").close();
-  $("show-levels").onclick = levels;
-  $("close-levels").onclick = () => $("levels").close();
+  $("show-levels").onclick = () => setLevels($("levels").hidden);
+  $("close-levels").onclick = () => {
+    setLevels(false);
+    $("show-levels").focus();
+  };
+  function setDirectory(open) {
+    $("workspace").classList.toggle("hide-directory", !open);
+    $("toggle-directory").setAttribute("aria-expanded", open);
+  }
+  $("toggle-directory").onclick = () => setDirectory($("toggle-directory").getAttribute("aria-expanded") !== "true");
   $("show-tree").onclick = () => showView("tree");
-  $("show-board").onclick = () => showView("board");
+  $("show-board").onclick = () => {
+    showView("board");
+    board.resume();
+  };
   $("show-timeline").onclick = () => {
     showView("timeline");
-    timeline.open(null);
+    timeline.resume();
   };
   $("back").onclick = () => {
     timeline.stop();
@@ -547,7 +582,10 @@
       inspect(node);
     } else if (button.matches(".focus-branch")) {
       setFocus(node);
-    } else if (button.matches(".posts, .subscriptions")) {
+    } else if (button.matches(".related, .posts, .subscriptions")) {
+      $("tree").querySelector(".located")?.classList.remove("located");
+      located = node.id;
+      button.closest("li").classList.add("located");
       showView("board");
       board.openAgent(node.id, button.className);
     }
@@ -667,11 +705,19 @@
         send({method: "ui/notifications/initialized"});
         connected = true;
         const help = createFilterHelp(t);
-        board = createBoard($("board-view"), t, locate, loadActivity, help, () => {
+        board = createBoard($("board-view"), t, locate, ids => loadActivity(ids, board), help, () => {
           showView("timeline");
           timeline.open(null);
         });
-        timeline = createTimeline($("timeline-view"), t, locate, loadActivity, help);
+        timeline = createTimeline($("timeline-view"), t, locate, ids => loadActivity(ids, timeline), help,
+          (postId, agentId) => {
+            showView("board");
+            board.openMessage(postId, agentId);
+          },
+          channel => board.channelMembers(channel, id => {
+            showView("board");
+            board.openAgent(id, "related");
+          }));
         new ResizeObserver(() => {
           const main = document.querySelector("main");
           send({method: "ui/notifications/size-changed", params: {width: main.offsetWidth, height: main.offsetHeight}});
@@ -687,6 +733,8 @@
         next.children.get(node.parentId).push(node);
       }
       for (const list of next.children.values()) list.sort((a, b) => b.createdAt - a.createdAt);
+      // An inspection opened during the request still has actions bound to the old snapshot.
+      $("details").close();
       snapshot = next;
       directory();
     } catch (error) {

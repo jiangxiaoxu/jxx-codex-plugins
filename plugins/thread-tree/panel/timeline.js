@@ -1,4 +1,4 @@
-function createTimeline(container, t, locate, loadActivity, help) {
+function createTimeline(container, t, locate, loadActivity, help, openMessage, channelMembers) {
   function el(tag, id = "", text = "") {
     const item = document.createElement(tag);
     if (id) item.id = id;
@@ -7,6 +7,8 @@ function createTimeline(container, t, locate, loadActivity, help) {
   }
   const entries = help.timeline;
   const tools = el("div", "timeline-tools");
+  const channel = el("select", "timeline-channel");
+  channel.setAttribute("aria-label", t("Channel", "频道"));
   const agent = el("select", "timeline-agent");
   agent.setAttribute("aria-label", t("Agent", "节点"));
   const kind = el("select", "timeline-kind");
@@ -20,21 +22,24 @@ function createTimeline(container, t, locate, loadActivity, help) {
   search.maxLength = 256;
   search.placeholder = t("Message, channel, path or ID", "消息、频道、路径或 ID");
   search.setAttribute("aria-label", search.placeholder);
-  tools.append(agent, kind, search);
+  tools.append(channel, agent, kind, search);
 
   const actions = el("div", "timeline-actions");
   const status = el("span", "timeline-status");
   status.setAttribute("role", "status");
+  const locateAgent = el("button", "timeline-locate", t("Locate in tree", "树中定位"));
+  locateAgent.onclick = () => locate(agent.value);
   const one = el("button", "load-agent", t("Load selected", "读取所选节点"));
   const all = el("button", "load-timeline");
   const cancel = el("button", "stop-timeline", t("Stop", "停止读取"));
-  actions.append(status, one, all, cancel);
+  actions.append(status, locateAgent, one, all, cancel);
   const feed = el("div", "timeline-feed");
+  const members = el("div", "timeline-members");
   const current = el("details", "timeline-current");
   const legend = el("summary");
   current.append(legend, el("p", "", t(
     "Only the agent filter applies here. Subscriptions may be automatic. The snapshot has no dates for these states.",
-    "这里只按节点筛选，不受事件类型和搜索影响。当前订阅包含自动订阅，快照没有记录这些状态的生效时间。")));
+    "这里只按节点筛选，不受频道、事件类型和搜索影响。当前订阅包含自动订阅，快照没有记录这些状态的生效时间。")));
   const states = el("div", "timeline-states");
   const bar = el("div", "timeline-bar");
   const summary = el("span", "timeline-summary");
@@ -42,16 +47,18 @@ function createTimeline(container, t, locate, loadActivity, help) {
   const list = el("div", "timeline-list");
   const empty = el("p");
   empty.className = "empty";
-  bar.append(summary, order);
-  feed.append(actions, current, bar, list);
+  bar.append(el("h2", "", t("Activity timeline", "事件时间线")), summary, order);
+  feed.append(members, actions, current, bar, list);
   const eventKey = () => kind.value || "all";
-  const hint = help.hints("timeline", entries, eventKey, [[agent, "agent"], [kind, eventKey]]);
+  const hint = help.hints("timeline", entries, eventKey, [[channel, "channels"], [agent, "agent"], [kind, eventKey]]);
   container.append(tools, hint.box, feed);
 
-  let data, run, error, events, posts;
+  let data, run, error, events, posts, historyCount, returnTo;
   let newest = true, unmatched, unmatchedReads;
   const failed = new Set();
-  const date = new Intl.DateTimeFormat(t("en", "zh-CN"), {dateStyle: "short", timeStyle: "medium", hour12: false});
+  const locale = t("en", "zh-CN");
+  const date = new Intl.DateTimeFormat(locale, {dateStyle: "short"});
+  const clock = new Intl.DateTimeFormat(locale, {timeStyle: "medium", hourCycle: "h23"});
 
   function pages(parent, host, id, build) {
     const controls = el("div");
@@ -68,18 +75,19 @@ function createTimeline(container, t, locate, loadActivity, help) {
       prev.disabled = index === 0;
       next.disabled = index === select.length - 1;
       host.replaceChildren(...rows.slice(index * 25, index * 25 + 25).map(build));
-      feed.scrollTop = 0;
+      container.scrollTop = feed.scrollTop = 0;
     }
     prev.onclick = () => display(select.selectedIndex - 1);
     next.onclick = () => display(select.selectedIndex + 1);
     select.onchange = () => display(select.selectedIndex);
-    return items => {
+    return (items, preserve) => {
       rows = items;
       const count = Math.ceil(items.length / 25);
+      const page = preserve ? Math.max(0, Math.min(select.selectedIndex, count - 1)) : 0;
       controls.hidden = count < 2;
       if (count !== select.length) select.replaceChildren(...Array.from({length: count},
         (_, i) => new Option((i + 1) + " / " + count, i)));
-      display(0);
+      display(page);
     };
   }
   const showEvents = pages(bar, list, "timeline-page", eventRow);
@@ -122,7 +130,7 @@ function createTimeline(container, t, locate, loadActivity, help) {
     return row;
   }
 
-  function showCurrent() {
+  function showCurrent(preserve = false) {
     const rows = [];
     function collect(source, following) {
       for (const [id, item] of source || []) {
@@ -139,7 +147,7 @@ function createTimeline(container, t, locate, loadActivity, help) {
     const outs = data.optOuts ? rows.length - before : "—";
     legend.textContent = t(`Current state · Following ${subs} · Opted out ${outs} · No timestamps`,
       `当前状态 · 订阅 ${subs} 项 · 已退订 ${outs} 项（无时间记录）`);
-    showStates(rows);
+    showStates(rows, preserve);
     if (!data.subscriptions || !data.optOuts) states.prepend(el("p", "",
       t("A dash means the current state is unavailable.", "破折号表示相应的当前状态不可用。")));
   }
@@ -184,9 +192,12 @@ function createTimeline(container, t, locate, loadActivity, help) {
     const {kind, at, post, notice, read, threadId, text} = event;
     const row = el("article");
     row.dataset.kind = kind;
-    const meta = el("div");
-    const time = el("time", "", date.format(at));
+    const time = el("time", "", clock.format(at));
+    time.append(el("span", "", date.format(at)));
     time.dateTime = time.title = new Date(at).toISOString();
+    const body = el("div");
+    const meta = el("div");
+    meta.className = "timeline-meta";
     meta.append(describe(event));
     if (notice) {
       row.dataset.mentioned = String(notice === "named");
@@ -194,33 +205,56 @@ function createTimeline(container, t, locate, loadActivity, help) {
     }
     if (read) {
       row.dataset.partial = String(read.partial);
-      const extent = el("span", "", read.partial ? t("Preview or excerpt", "预览或片段") : t("Full text", "全文"));
-      extent.title = read.source === "thread" ? "read_thread" : "read_post";
-      meta.append(extent);
+      const tool = read.source === "thread" ? "read_thread" : "read_post";
+      meta.append(el("span", "", tool + " · " + (read.partial ? t("Preview or excerpt", "预览或片段") : t("Full text", "全文"))));
     }
     if (post?.silent) meta.append(t("Silent", "静默追加"));
-    meta.append(time);
-    row.append(meta);
-    if (threadId && threadId !== post?.id) row.append(topic(threadId, !post));
+    row.append(time, body);
+    body.append(meta);
+    if (threadId && threadId !== post?.id) body.append(topic(threadId, !post));
     if (text) {
       const prefix = kind === "channel" ? t("Current description · ", "当前说明 · ")
         : notice || read?.partial ? t("Board message · ", "Board 原文 · ") : "";
-      if (text.length <= 500) row.append(el("p", "", prefix + text));
+      if (text.length <= 500) body.append(el("p", "", prefix + text));
       else {
         const detail = el("details");
         detail.append(el("summary", "", prefix + text.slice(0, 170) + "… " + t("Full text", "查看全文")));
         detail.ontoggle = () => {
           if (detail.open && detail.childElementCount === 1) detail.append(el("p", "", text));
         };
-        row.append(detail);
+        body.append(detail);
       }
     }
     if (post?.notifiedPaths?.length && !notice && !read)
-      row.append(el("small", "", t("Named in request · ", "请求点名通知 · ") + post.notifiedPaths.join(", ")));
+      body.append(el("small", "", t("Named in request · ", "请求点名通知 · ") + post.notifiedPaths.join(", ")));
+    if (post) {
+      const proof = notice ? event.targetId : read ? event.nodeId : null;
+      const button = el("button");
+      button.className = "timeline-message";
+      button.dataset.id = post.id;
+      if (proof) button.dataset.agent = proof;
+      button.title = t("Show message details on Board", "在 Board 查看消息去向");
+      button.setAttribute("aria-label", [button.title, date.format(at), clock.format(at), meta.textContent].join(" · "));
+      // Match the exact delivery or retrieval even if more history arrived while Board was visible.
+      const record = read || event.delivery || post;
+      if (returnTo?.record === record) returnTo.button = button;
+      button.onclick = () => {
+        returnTo = {record, button};
+        openMessage(post.id, proof);
+      };
+      row.append(button);
+      // Keep tree links, full-text disclosures and text selection independent of the row action.
+      row.onclick = e => {
+        if (!e.target.closest("button, details") && window.getSelection().isCollapsed) button.click();
+      };
+    }
     return row;
   }
 
-  function rebuild() {
+  function rebuild(preserve = false) {
+    const scroll = preserve ? feed.scrollTop : 0;
+    const compactScroll = preserve ? container.scrollTop : 0;
+    historyCount = data.activity.size;
     events = [];
     unmatched = unmatchedReads = 0;
     posts = new Map(data.posts.map(post => [post.id, post]));
@@ -262,7 +296,7 @@ function createTimeline(container, t, locate, loadActivity, help) {
         if (post.nodeId === nodeId) continue;
         events.push({kind: "notice", at: item.receivedAt, actor: post.author, nodeId: post.nodeId,
           target: actor, targetId: nodeId, post, threadId: post.threadId, channel: post.channel,
-          text: post.text, notice: data.notifyKind(post, node)});
+          text: post.text, delivery: item, notice: data.notifyKind(post, node)});
       }
       // A tool may return the same post more than once. Keep each documented result.
       for (const read of result.reads || []) {
@@ -276,9 +310,11 @@ function createTimeline(container, t, locate, loadActivity, help) {
       }
     }
     events.sort((a, b) => a.at - b.at);
-    showCurrent();
-    filter();
+    showCurrent(preserve);
+    filter(preserve);
     progress();
+    feed.scrollTop = scroll;
+    container.scrollTop = compactScroll;
   }
 
   function totals(rows) {
@@ -315,12 +351,14 @@ function createTimeline(container, t, locate, loadActivity, help) {
     } else empty.textContent = t("No matching events in loaded records.", "已加载的记录中暂无匹配事件。");
   }
 
-  function filter() {
+  function filter(preserve = false) {
     hint.update();
     const query = search.value.trim().toLowerCase();
+    const room = channel.value, selected = agent.value, type = kind.value;
     const rows = events.filter(event => {
-      if (agent.value && agent.value !== event.nodeId && agent.value !== event.targetId) return false;
-      if (kind.value === "mention" ? event.notice !== "named" : kind.value && event.kind !== kind.value) return false;
+      if (room && room !== event.channel) return false;
+      if (selected && selected !== event.nodeId && selected !== event.targetId) return false;
+      if (type === "mention" ? event.notice !== "named" : type && event.kind !== type) return false;
       if (!query) return true;
       const head = posts.get(event.threadId);
       const named = event.kind === "post" || event.kind === "reply" ? event.post.notifiedPaths : null;
@@ -331,7 +369,7 @@ function createTimeline(container, t, locate, loadActivity, help) {
     summary.textContent = totals(rows);
     order.textContent = newest ? t("Newest first ↓", "最新在前 ↓") : t("Oldest first ↑", "最早在前 ↑");
     order.hidden = rows.length < 2;
-    showEvents(newest ? rows.reverse() : rows);
+    showEvents(newest ? rows.reverse() : rows, preserve);
     if (!rows.length) {
       list.append(empty);
       emptyState();
@@ -366,6 +404,7 @@ function createTimeline(container, t, locate, loadActivity, help) {
     if (unmatchedReads) notes.push(t(`${unmatchedReads} unmatched retrievals`, `${unmatchedReads} 次工具读取未匹配到消息`));
     if (error) notes.push(error);
     status.textContent = notes.join(" · ");
+    locateAgent.hidden = !agent.value;
     one.hidden = !!run || !agent.value || !missing(agent.value);
     one.textContent = failed.has(agent.value) ? t("Retry selected", "重试所选节点") : t("Load selected", "读取所选节点");
     all.hidden = !!run || loaded === total;
@@ -375,14 +414,18 @@ function createTimeline(container, t, locate, loadActivity, help) {
   }
 
   async function read(ids) {
-    const request = run = {};
+    const request = run = { activity: data.activity };
     error = "";
     progress();
     try {
       for (let start = 0; start < ids.length; start += 16) {
         const batch = ids.slice(start, start + 16);
         const results = await loadActivity(batch);
-        if (request !== run) return;
+        if (request !== run) {
+          // A stopped batch may have filled this snapshot's cache after Stop refreshed the list.
+          if (!run && request.activity === data.activity && !container.hidden) resume();
+          return;
+        }
         for (const result of results) {
           if (result.unavailable) failed.add(result.agentId);
           else data.activity.set(result.agentId, result);
@@ -401,22 +444,32 @@ function createTimeline(container, t, locate, loadActivity, help) {
     // The current request may still finish in the shared cache. Never start another batch.
     if (!run) return;
     run = null;
-    rebuild();
+    rebuild(true);
   }
 
   function render(snapshot) {
     stop();
     if (snapshot.rootId !== data?.rootId) {
-      search.value = kind.value = agent.value = "";
+      search.value = kind.value = channel.value = agent.value = "";
       current.open = false;
     }
     data = snapshot;
+    events = posts = returnTo = null;
     failed.clear();
     error = "";
     if (!container.hidden) prepare(agent.value);
   }
 
   function prepare(selected) {
+    const previous = channel.value;
+    channel.replaceChildren(new Option(t("All channels", "全部频道") + " (" + data.channels.length + ")", ""));
+    for (const {name, description} of data.channels) {
+      const option = new Option("#" + name, name, false, name === previous);
+      option.title = description || name;
+      channel.add(option);
+    }
+    channel.disabled = !data.channels.length;
+    showMembers();
     agent.replaceChildren(new Option(t("All agents", "全部节点"), ""));
     for (const node of data.nodes.values()) {
       const option = new Option(node.titleForBoard, node.id, false, node.id === selected);
@@ -426,12 +479,26 @@ function createTimeline(container, t, locate, loadActivity, help) {
     rebuild();
   }
 
+  function showMembers() {
+    members.replaceChildren();
+    if (channel.value) members.append(channelMembers(channel.value));
+  }
+
   function open(id) {
     stop();
-    search.value = kind.value = "";
+    returnTo = null;
+    search.value = kind.value = channel.value = "";
     current.open = false;
     prepare(id);
     if (id && missing(id)) read([id]);
+  }
+
+  // The cache only grows within a snapshot. Keep the original rows and position on a round trip.
+  function resume() {
+    if (!events) prepare(agent.value);
+    else if (!run && historyCount !== data.activity.size) rebuild(true);
+    returnTo?.button.focus({preventScroll: true});
+    returnTo = null;
   }
 
   all.onclick = () => read([...data.nodes.keys()].filter(missing));
@@ -442,10 +509,14 @@ function createTimeline(container, t, locate, loadActivity, help) {
     filter();
     progress();
   };
-  kind.onchange = search.oninput = filter;
+  channel.onchange = () => {
+    showMembers();
+    filter();
+  };
+  kind.onchange = search.oninput = () => filter();
   order.onclick = () => {
     newest = !newest;
     filter();
   };
-  return { render, open, stop };
+  return { render, open, resume, stop };
 }

@@ -1,13 +1,13 @@
 {
   "name": "thread-tree",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "mcpServers": "./.mcp.json",
   "description": "Explore unarchived Codex threads and the subagents they spawned.",
   "author": { "name": "jiangxiaoxu" },
   "interface": {
     "displayName": "Thread Tree",
     "shortDescription": "Browse threads and their subagent trees",
-    "longDescription": "Explore the agents spawned by each unarchived thread. Read Board discussions, inspect notifications and trace subscription changes on a timeline. Refresh the panel for a new local snapshot.",
+    "longDescription": "Explore the agents spawned by each unarchived thread. Follow an agent from the tree to Board messages and subscriptions. Compare named recipients, notification deliveries and tool retrievals, then trace events on the timeline. Refresh for a new local snapshot.",
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "logo": "./assets/thread-tree-icon.png",

@@ -6,14 +6,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { batchChecks, timelineChecks } from './verify-timeline.mjs';
 
 const output = process.argv[2];
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const bundle = (...names) => names.map(name => read('panel/' + name)).join('\n');
 const panel = read('panel/index.html')
   .replace('<!--VERSION-->', JSON.parse(read('.codex-plugin/plugin.json')).version)
-  .replace('<!--STYLE-->', () => `<style>${bundle('style.css', 'board.css', 'timeline.css')}</style>`)
-  .replace('<!--SCRIPT-->', () => `<script>${bundle('filters.js', 'board.js', 'timeline.js', 'app.js')}</script>`);
+  .replace('<!--STYLE-->', () => `<style>${bundle('style.css', 'board.css', 'relations.css', 'timeline.css')}</style>`)
+  .replace('<!--SCRIPT-->', () => `<script>${bundle('filters.js', 'relations.js', 'board.js', 'timeline.js', 'app.js')}</script>`);
 
 function snapshot(large = false) {
   const capturedAt = Date.now();
@@ -72,6 +73,11 @@ function snapshot(large = false) {
   const subscriptions = [1, 10, 11, 12].map(n => ({
     rootId: id(1), agentId: id(n), channels: ['design'], threads: []
   }));
+  if (large) {
+    subscriptions[1].threads = Array.from({ length: 23 }, (_, i) => id(10000 + i));
+    for (let i = 0; i < 26; i++)
+      subscriptions.push({ rootId: id(1), agentId: id(100 + i), channels: ['release'], threads: [] });
+  }
   return { capturedAt, roots, agents, board: { state: 'ok', channels, posts, subscriptions } };
 }
 
@@ -101,7 +107,9 @@ function host(html, data, locale) {
   };
   const input = (selector, value) => {
     const el = $(selector);
+    check(visible(selector) && !el.disabled, 'Cannot change ' + selector);
     el.value = value;
+    check(el.value === value, 'Missing input option ' + value + ' for ' + selector);
     el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
   };
   async function until(predicate, message) {
@@ -121,7 +129,19 @@ function host(html, data, locale) {
   }
   const thread = i => `#threads button[data-id="${data.roots[i].id}"]`;
   const agent = i => `#tree li[data-id="${data.agents[i].id}"]`;
-  Object.assign(window, { frame, data, pending, methods, $, visible, count, check, click, input, until, respond, thread, agent });
+  const matches = (...posts) => count('.discussion .match') === posts.length && posts.every(post => {
+    const selector = `.match[data-id="${post.id}"]`;
+    return visible(selector) && $(selector).textContent.includes(post.text);
+  });
+  const reachable = selector => {
+    const node = $(selector);
+    const { x, y, width, height } = node.getBoundingClientRect();
+    check(width && height && x >= -1 && x + width <= frame.clientWidth + 1 &&
+      node.contains(frame.contentDocument.elementFromPoint(x + width / 2, y + height / 2)),
+      'Unreachable control ' + selector + ' at ' + frame.clientWidth + 'px');
+  };
+  Object.assign(window, { frame, data, pending, methods, $, visible, count, check, click, input,
+    until, respond, thread, agent, matches, reachable });
   document.body.replaceChildren(frame);
   frame.srcdoc = html;
 }
@@ -143,6 +163,12 @@ function treeChecks() {
   check($(thread(0)).ariaCurrent === 'true', 'Newest thread not selected');
   click('#with-agents');
   check(count('#threads button[data-id]') === 2, 'With-agents filter');
+  const workspace = $('#workspace-detail').clientWidth;
+  click('#toggle-directory');
+  check(!visible('#threads') && $('#workspace-detail').clientWidth > workspace, 'Hide the thread directory');
+  click('#toggle-directory');
+  check($(thread(0)).ariaCurrent === 'true' && count('#threads button[data-id]') === 2,
+    'Restoring the directory lost the thread selection or filter');
   click('#with-agents');
   for (const term of ['桌面', 'DESKTOP', data.roots[1].id]) {
     input('#thread-search', term);
@@ -152,11 +178,18 @@ function treeChecks() {
   click(thread(2));
   check($('#tree-title').textContent.includes(data.roots[2].title) && !visible(agent(0)), 'Thread without agents');
   click(thread(0));
+  click('#only-branches');
+  check(count('#tree li[data-id]') === 4 && [0, 1, 4].every(i => visible(agent(i))),
+    'Branches only should keep nested branches and hide leaves at every depth');
+  check(visible(agent(0) + ' > .node .toggle') && !visible(agent(1) + ' > .node .toggle'),
+    'Only branches with visible children should have a disclosure button');
+  click('#only-branches');
   click(agent(0) + ' .toggle');
   check(!visible(agent(1)) && visible(agent(4)), 'Fold one branch');
   click('#collapse-all');
   check(count('#tree li[data-id]') === 4, 'Fold all except the first level');
   click('#show-levels');
+  check(visible('#level-rows') && visible('#tree') && !visible('#levels:modal'), 'Inline level statistics');
   const levels = [...frame.contentDocument.querySelectorAll('#level-rows tr')].map(row =>
     [...row.cells].slice(1).map(cell => Number(cell.className === 'speakers' ? cell.childNodes[1].textContent : cell.textContent)));
   // Nodes, posting nodes, subscribed nodes, top-level posts, replies.
@@ -167,7 +200,7 @@ function treeChecks() {
     input('#agent-search', term);
     check([0, 1, 2].every(i => visible(agent(i))) && !visible(agent(3)), 'Search with ancestor chain ' + term);
     if (term === 'Luna' || term === data.agents[2].id)
-      check($(agent(2) + '.matched > .node .inspect').textContent.includes(term), 'Hidden match ' + term);
+      check($(agent(2) + '.matched > .node .related').textContent.includes(term), 'Hidden match ' + term);
   }
   input('#agent-search', '');
   click('#expand-all');
@@ -187,9 +220,12 @@ function treeChecks() {
   click(agent(1) + ' .inspect');
   click('#close-details');
   click('#show-board');
-  check(count('.discussion') === 3 && !visible('.reply'), 'Only current thread discussions, replies folded');
+  check(count('.discussion') === 3 && count('.reply') === 2 && $('.discussion').dataset.id === data.board.posts[0].id,
+    'Only current thread discussions, with the most recently active discussion expanded');
   click('.discussion .toggle-replies');
-  check(count('.reply') === 2, 'Most recently active discussion first');
+  check(!visible('.reply') && $('.discussion .toggle-replies').ariaExpanded === 'false', 'Collapse the discussion');
+  click('.discussion .toggle-replies');
+  check(count('.reply') === 2, 'Expand the discussion');
 }
 
 async function boardChecks() {
@@ -201,18 +237,23 @@ async function boardChecks() {
     'Reply search lost original post');
   click('#show-tree');
   click(agent(1) + ' .posts');
-  check(visible('#clear-author') && !$('#board-search').value && count('.reply.match') === 1, 'Tree to Board author filter');
+  check(visible('#clear-author') && $('#board-mode').value === 'posts' && !$('#board-search').value &&
+    matches(data.board.posts[4]), 'Tree to Board author filter');
   click('#clear-author');
   check(count('.discussion') === 3, 'Clear author filter');
   click('#show-tree');
   click('#collapse-all');
   click('#show-board');
   input('#board-search', '滚动位置');
-  click('.reply.match .author.locate');
+  click('.reply.match button.author');
+  check($('#board-mode').value === 'related' && matches(data.board.posts[4]) && visible('#retry-inbox'),
+    'Author should open related messages and offer to load history');
+  click('#locate-agent');
   await until(() => visible(agent(1) + '.located'), 'Board to tree should reveal the matching agent');
   click(thread(1));
   click('#show-board');
-  check(count('.discussion') === 1 && !visible('.discussion .author.locate'), 'Ambiguous authors cannot identify an agent');
+  check(count('.discussion') === 1 && visible('.discussion span.author') && !visible('.discussion button.author'),
+    'Ambiguous authors cannot identify an agent');
   click('#show-levels');
   check(/\b1\b/.test($('#unassigned').textContent), 'An unmatched author must be called out');
   click('#close-levels');
@@ -232,9 +273,12 @@ async function refreshChecks(chunks, marker) {
   check($('#snapshot-time').textContent === before && visible(agent(0)), 'Failed refresh discarded the last snapshot');
   check($('#error').textContent.includes(marker) && !$('[data-marker]'), 'Error must display as plain text');
   click('#refresh');
+  click(agent(0) + ' .inspect');
+  check(visible('#details:modal'), 'Inspect a node while refreshing');
   await respond({ structuredContent: { chunk: chunks[0], continuation: 'next' } });
   await respond({ structuredContent: { chunk: chunks[1], continuation: null } }, { continuation: 'next' });
   await until(() => !$('#refresh').disabled && !visible('#error'), 'Refresh did not recover');
+  check(!visible('#details'), 'Refresh must close details bound to an old snapshot');
   check($('#tree-title').textContent.includes(marker) && !$('[data-marker]'), 'Chunked title must display as plain text');
   check($('#snapshot-time').textContent !== before && $('#thread-search').value === '文档'
     && $(thread(0)).ariaCurrent === 'true' && !visible(agent(1)),
@@ -244,9 +288,12 @@ async function refreshChecks(chunks, marker) {
   check(methods.filter(m => m === 'tools/call').length === 4, 'Extra snapshot requests');
 
   data.board = { state: 'unavailable', channels: [], posts: [] };
+  click('#show-levels');
+  check(visible('#level-rows'), 'Show statistics before refreshing');
   click('#refresh');
   await respond({ structuredContent: data });
   await until(() => visible('.board-notice') && !visible('.discussion'), 'Unavailable Board should replace stale posts');
+  check(!visible('#level-rows') && $('#show-levels').disabled, 'Unavailable Board must clear previous statistics');
   click('#show-tree');
   check(visible(agent(0)), 'Board failure hid the tree');
   click('#refresh');
@@ -259,7 +306,8 @@ async function narrowChecks() {
   click(thread(0));
   await until(() => visible('#tree') && visible('#back'), 'Missing narrow-screen tree');
   check(!visible('#threads'), 'Directory still visible beside narrow tree');
-  check(frame.contentDocument.documentElement.scrollWidth <= frame.clientWidth, 'Narrow tree overflows page');
+  check(frame.contentDocument.documentElement.scrollWidth <= frame.clientWidth &&
+    $('#tree-scroll').scrollWidth <= $('#tree-scroll').clientWidth + 1, 'Narrow tree has horizontal overflow');
 }
 
 async function largeChecks() {
@@ -277,16 +325,21 @@ async function largeChecks() {
   click('#show-board');
   check(count('.discussion') === 20, 'Expected first page of discussions');
   const first = $('.discussion').dataset.id;
-  click('.discussion .toggle-replies');
   check(count('.reply') === 20 && $('.replies').textContent.includes('讨论回复 41'), 'Show newest replies first');
   input('.replies .board-pages select', '0');
   check(count('.reply') === 2 && $('.replies').textContent.includes('讨论回复 0'), 'Earliest reply page');
   input('.board-summary .board-pages select', '1');
   check($('.discussion').dataset.id !== first && count('.discussion') === 20, 'Page two of discussions');
   input('#board-search', '滚动位置');
-  click('.reply.match .author.locate');
+  click('.reply.match button.author');
+  click('#locate-agent');
   await until(() => visible(agent(1) + '.located'), 'Off-page author not revealed');
   check($('#page').value === '14' && $('#next').disabled, 'Locate should open the last page');
+  click(agent(0) + ' > .node .subscriptions');
+  check(count('.subscription-link') === 20, 'Page one of subscription targets');
+  input('.board-summary .board-pages select', '1');
+  check(count('.subscription-link') === 4, 'Remaining subscription targets');
+  click('#locate-agent');
   click(agent(0) + ' > .node .focus-branch');
   click('#whole-tree');
   check($('#page').value === '14' && visible(agent(0) + '.located'), 'Return to the original branch and page');
@@ -296,8 +349,16 @@ async function largeChecks() {
 async function authorChecks() {
   click(thread(1));
   click('#show-board');
-  check(count('.post .author.locate') === 1, 'Only the author in this tree can be linked');
-  click('.post .author.locate');
+  input('#board-search', '已验证');
+  check(count('.post') === 2 && count('.post button.author') === 1, 'Only the author in this tree can be linked');
+  click('.post:has(button.author) .show-relations');
+  const unknown = '.relation-row[data-path]:not([data-agent])';
+  check(count(unknown) === 1 && $(unknown).textContent.includes(data.agents[8].path) && !visible(unknown + ' button'),
+    'Ambiguous recipients must stay unlinked even when an author ID is known');
+  click('#close-relations');
+  click('.post button.author');
+  check($('#board-mode').value === 'related' && matches(data.board.posts[5]), 'Resolve author independently of names');
+  click('#locate-agent');
   check(visible(agent(7) + '.located') && !visible(agent(8) + ' .posts'), 'Author ID resolves duplicate paths');
   click(agent(7) + ' .posts');
   check(count('.discussion') === 1, 'Author filter must exclude different authors at the same path');
@@ -306,10 +367,33 @@ async function authorChecks() {
   click('#view-read');
   const { rootId, id, threadId } = data.board.posts.find(post => post.authorId === data.agents[7].id);
   const agentId = data.agents[8].id;
+  const items = [{ id, threadId, receivedAt: data.capturedAt - 2000 }];
   const reads = [{ id, threadId, at: data.capturedAt - 1000, source: 'post', partial: false }];
-  await respond({ structuredContent: { results: [{ agentId, partial: false, items: [], changes: [], reads }] } },
+  await respond({ structuredContent: { results: [{ agentId, partial: false, items, changes: [], reads }] } },
     { rootId, agentIds: [agentId], through: data.capturedAt }, 'thread_tree_activity');
   await until(() => visible(`.post.match[data-id="${id}"]`), 'Reading a post by a different agent with the same path');
+  input('#board-mode', 'mentioned');
+  check(matches(), 'A shared path cannot establish that a particular agent was named');
+  input('#board-mode', 'inbox');
+  input('#notice-kind', 'named');
+  check(matches(), 'Ambiguous paths cannot establish the reason for a delivery');
+  input('#notice-kind', 'unknown');
+  check(matches(data.board.posts[5]), 'Keep the recorded delivery despite the ambiguous name');
+  input('#board-mode', 'related');
+  check(matches(data.board.posts[5]), 'Use retrieval evidence without inferring other messages by name');
+}
+
+function replyOnlyChecks() {
+  const [head, reply] = data.board.posts;
+  const one = () => matches(reply) && $('.post.context').textContent.includes(head.text) &&
+    $('.board-summary [role=status]').textContent.match(/\d+/g).join() === '1,1' &&
+    parseInt($('.topic-count').textContent, 10) === 1;
+  click(agent(6) + ' .related');
+  input('#board-mode', 'mentioned');
+  check(one(), 'A reply mention counts even when the original post has no recipient data');
+  input('#board-mode', 'subscriptions');
+  input('#subscription-target', '');
+  check(one(), 'Following a discussion counts its reply even when nobody follows the channel');
 }
 
 async function subscriptionChecks() {
@@ -319,32 +403,57 @@ async function subscriptionChecks() {
     click(agent(6) + ' .inspect');
     click('#view-' + mode);
   };
-  const matches = (...posts) => count('.discussion .match') === posts.length && posts.every(post =>
-    visible(`.match[data-id="${post.id}"]`) && $('.discussions').textContent.includes(post.text));
-  const includes = (field, node = reviewer) => $('#relation-' + field).textContent.includes(node.path);
+  const row = node => `.relation-row[data-agent="${node.id}"]`;
   function relations(post, coverage) {
     click(`.match[data-id="${post.id}"] .show-relations`);
-    check(visible('#relations:modal') && $('#relation-sent').textContent.includes(post.author), 'Message sender');
-    check(['#relation-read', '#relation-delivered'].every(id => $(id).dataset.coverage === coverage),
-      'Incomplete activity should be labelled');
+    check(visible('#relations') && $('#relation-sent').textContent.includes(post.author), 'Message sender');
+    check($('#relations').dataset.coverage === coverage, 'Incomplete activity should be labelled');
   }
+  const channel = '[data-target="c:design"]';
+  const discussion = `[data-target="t:${head.id}"]`;
+  const targets = () => $('#subscription-target').value === 'targets' && !visible('.discussion') &&
+    count('.subscription-list .subscription-link') === 2 &&
+    visible('.subscription-link' + channel) && visible('.subscription-link' + discussion);
+  click(agent(6) + ' .related');
+  check($('#board-mode').value === 'related' && matches(mine, named) && visible('#retry-inbox'),
+    'Agent names combine sent messages and direct mentions before a history read');
+  input('#board-mode', 'mentioned');
+  check(matches(named), 'A named message is available without a delivery record');
+  click('#show-tree');
   open('posts');
   check(matches(mine), 'Node details should show only this agent’s own posts');
   click('#show-tree');
   open('subscriptions');
+  check(targets(), 'List current subscription destinations separately from their message history');
   input('#subscription-target', 'c:design');
   check(matches(head) && !visible('.reply'), 'A channel subscription covers top-level posts only');
   relations(head, 'none');
-  check(includes('followers') && includes('followers', data.agents[2]) &&
-    /0\s*\/\s*8/.test($('#relation-coverage').textContent), 'Channel followers with no histories loaded');
+  check(/0\s*\/\s*8/.test($('#relation-coverage').textContent) && !visible(row(reviewer)),
+    'Current subscriptions alone are no evidence of delivery or retrieval');
   click('#close-relations');
   input('#subscription-target', 't:' + head.id);
   check(matches(reply, otherReply) && $('.post').textContent.includes(head.text), 'Thread subscription lost reply context');
+  input('#subscription-target', '');
+  check(matches(head, reply, otherReply), 'All current subscription history');
   click('#show-tree');
   click(agent(6) + ' .subscriptions');
-  check(matches(head, reply, otherReply), 'Tree shortcut should display all current subscription targets');
+  check(targets(), 'Tree count should open current subscription targets');
+  click('.subscription-link' + channel);
+  check($('#channel-filter').value === 'design' && !visible('#clear-author') &&
+    visible('.channel-members[aria-expanded=true]') && count('.member-list button.subscriber') === 5 &&
+    [reviewer, data.agents[2]].every(node => $('.member-list').textContent.includes(node.path)),
+    'Channel destination should reveal its current subscribers, including silent agents');
+  click('.discussion-members' + discussion);
+  check(!visible('.channel-members[aria-expanded=true]') && count('.member-list button.subscriber') === 1 &&
+    $('.member-list').textContent.includes(reviewer.path), 'Discussion followers are independent of the channel');
+  click('.member-list button.subscriber');
+  check($('#board-mode').value === 'related' && matches(mine, named), 'Select a subscriber to see their messages');
+  input('#board-mode', 'subscriptions');
+  click('.subscription-link' + discussion);
+  check(visible('.discussion-members[aria-expanded=true]') && count('.member-list button.subscriber') === 1 &&
+    count('.reply') === 2, 'Discussion destination should open the conversation and its members');
   await new Promise(requestAnimationFrame);
-  check(!pending.length, 'Inspecting subscriptions must not read notification history');
+  check(!pending.length, 'Inspecting subscriptions and mentions must not read notification history');
 
   const args = { rootId: head.rootId, agentIds: [reviewer.id], through: data.capturedAt };
   const inbox = result => respond({ structuredContent: {
@@ -376,75 +485,110 @@ async function subscriptionChecks() {
   check(matches(named), 'Named notifications');
   relations(named, 'partial');
   const mentionedOnly = data.agents[3];
-  check(includes('named') && includes('named', mentionedOnly) && includes('delivered') &&
-    !includes('delivered', mentionedOnly) && !includes('read') && !includes('followers'),
-    'Naming a recipient does not establish delivery, retrieval or a current subscription');
+  check([reviewer, mentionedOnly].every(node => $(row(node) + ' .relation-named').textContent === '是') &&
+    visible(row(reviewer) + ' .relation-delivered time') && !visible(row(mentionedOnly) + ' .relation-delivered time') &&
+    !visible('.relation-read time') && /1\s*\/\s*8/.test($('#relation-coverage').textContent),
+    'Naming a recipient does not establish delivery or retrieval');
+  click(row(reviewer) + ' .proof-toggle');
+  check(count('.proof-event') === 2, 'Keep naming and notification events separate');
+  click(row(mentionedOnly) + ' .proof-toggle');
+  check(count('.proof-row') === 1 && count('.proof-event') === 1 && $(row(reviewer) + ' .proof-toggle').ariaExpanded === 'false',
+    'Opening a second agent should replace the evidence row');
   click('#close-relations');
   input('#notice-kind', 'subscription');
   check(matches(reply) && $('.post').textContent.includes(head.text), 'Subscription notifications with post context');
   input('#notice-kind', '');
-  click('#mode-read');
+  input('#board-mode', 'read');
   check(matches(head, otherReply), 'Retrieval requires a matching message and discussion ID');
   relations(head, 'partial');
-  const mixed = $('#relation-read').textContent;
+  click(row(reviewer) + ' .proof-toggle');
+  const mixed = $('.proof-counts').textContent;
   check(mixed.includes('完整消息 1 次') && mixed.includes('预览或片段 1 次'), 'Keep full and partial reads distinct');
+  check(count('.proof-event') === 2 && ['read_post', 'read_thread'].every(tool => $('.proof-row').textContent.includes(tool)),
+    'Keep the individual Board tool records');
   click('#close-relations');
   relations(otherReply, 'partial');
   check($('#relation-reply').textContent.includes(head.text), 'Reply relationships should identify the original post');
-  check(includes('read') && !includes('delivered') && includes('followers') && !includes('followers', data.agents[2]),
-    'A retrieved reply has its own delivery records and discussion followers');
-  click('#close-relations');
-  click('#mode-inbox');
+  check(visible(row(reviewer) + ' .relation-read time') && !visible('.relation-delivered time'),
+    'A reply can be retrieved without a delivery');
+  click(row(reviewer) + ' .proof-toggle');
+  click('.proof-agent');
+  check(!visible('#relations') && $('#board-mode').value === 'related' && matches(head, named, reply, mine, otherReply),
+    'Related messages should include cached reads and deliveries once each');
+  input('#board-mode', 'inbox');
   await new Promise(requestAnimationFrame);
   check(matches(named, reply) && !pending.length, 'Reopening an inbox should reuse the successful read');
 }
 
-async function timelineChecks() {
+async function openEvidence() {
+  const [, named, , mine] = data.board.posts;
+  const agentId = data.agents[6].id;
+  click(thread(0));
+  click(agent(6) + ' .related');
+  check(matches(named, mine), 'Related messages before loading records');
+  click('#retry-inbox');
+  const record = { id: named.id, threadId: named.threadId };
+  const post = `.post[data-id="${named.id}"]`;
+  click(post + ' .show-relations');
+  check(visible('#relations[data-coverage=none]'), 'Details during a manual read must not claim evidence');
+  click(`.proof-toggle[data-agent="${agentId}"]`);
+  const items = [{ ...record, receivedAt: named.createdAt + 1000 }];
+  const reads = [{ ...record, at: named.createdAt + 2000, source: 'post', partial: false }];
+  await respond({ structuredContent: { results: [{ agentId, items, reads, changes: [], partial: false }] } },
+    { rootId: named.rootId, agentIds: [agentId], through: data.capturedAt }, 'thread_tree_activity');
+  await until(() => ['mentioned', 'read', 'inbox'].every(key =>
+    $(post + ' .receipt')?.textContent.includes($(`#board-mode option[value="${key}"]`).textContent)),
+    'A manual history read should add delivery and retrieval to the mention');
+  check(matches(named, mine), 'Count a message matching three criteria only once');
+  await until(() => visible('.board-work.paired > #relations'), 'Wide Board should place details beside messages');
+  check(visible(post + '.selected .show-relations[aria-expanded=true]') &&
+    $('.board-feed').getBoundingClientRect().right <= $('#relations').getBoundingClientRect().left + 1,
+    'The side panel should keep the highlighted message visible');
+  check(count('.proof-event') === 3 && count('.relation-data th') === 4 && !visible('#relations:modal'),
+    'A single message can be named, delivered and retrieved by one agent');
+  reachable('#close-relations');
+}
+
+async function narrowEvidence() {
+  await until(() => visible('.post.selected > #relations'), 'Narrow details must follow their message inline');
+  check(count('.proof-event') === 3 && !visible('.board-work.paired') &&
+    ['#relations', '.board-feed'].every(id => $(id).scrollWidth <= $(id).clientWidth + 1),
+    'Moving the details should preserve evidence without horizontal overflow');
+  const root = frame.contentDocument.documentElement;
+  check(root.scrollHeight <= root.clientHeight + 1, 'Inline details must not create a second page scrollbar');
+  $('#close-relations').scrollIntoView({ block: 'start' });
+  reachable('#close-relations');
+}
+
+async function coverageChecks() {
+  await until(() => visible('.board-work.paired > #relations'), 'Reattach the side panel when space returns');
+  check(count('.proof-event') === 3, 'The proof should survive both layout changes');
+  click('#relation-timeline');
+  check(visible('#timeline-view') && !$('#timeline-agent').value, 'Open the thread-wide timeline');
+  click('#load-timeline');
+  await until(() => pending.length, 'Load the remaining histories explicitly');
+  const { agentIds } = pending[0].params.arguments;
+  check(new Set(agentIds).size === 7 && !agentIds.includes(data.agents[6].id), 'Do not reload cached histories');
+  const results = agentIds.map(agentId => ({ agentId, items: [], reads: [], changes: [], partial: false }));
+  // The outstanding batch can still finish after the user switches back.
+  click('#show-board');
+  await respond({ structuredContent: { results } },
+    { rootId: data.roots[0].id, agentIds, through: data.capturedAt }, 'thread_tree_activity');
+  await until(() => visible('#relations[data-coverage=complete]'), 'Open details should reflect completed timeline reads');
+  check(/8\s*\/\s*8/.test($('#relation-coverage').textContent) && count('.proof-event') === 3,
+    'Updating coverage must keep the open evidence');
+  const trigger = $('.selected .show-relations');
+  $('#close-relations').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  check(!visible('#relations') && trigger.ariaExpanded === 'false' && frame.contentDocument.activeElement === trigger,
+    'Escape should return focus to the message');
+  click('#refresh');
+  await respond({ structuredContent: { ...data, capturedAt: data.capturedAt + 60000 } });
+  await until(() => !$('#refresh').disabled, 'Refresh after history loading');
   click('#show-tree');
-  click(agent(6) + ' .inspect');
-  click('#view-timeline');
-  const rows = '#timeline-list > article';
-  const [head, named, , , otherReply] = data.board.posts;
-  const reviewer = data.agents[6];
-  const direction = (from, to) => {
-    const links = [...frame.contentDocument.querySelectorAll(rows + ' .timeline-action .timeline-locate')];
-    check(links.length === 2 && links[0].textContent.includes(from) && links[1].textContent.includes(to),
-      'Expected timeline participants in order ' + from + ' → ' + to);
-    const selected = data.agents.find(node => node.id === $('#timeline-agent').value);
-    check($(rows + ' .timeline-locate.selected')?.textContent.includes(selected.path), 'Highlight selected participant');
-  };
-  await until(() => visible(rows), 'Missing agent timeline');
-  const sequence = [...frame.contentDocument.querySelectorAll(rows)].map(row => row.dataset.kind);
-  if (sequence[0] === 'read') sequence.reverse();
-  check(sequence.join() === 'subscribe,notice,notice,subscribe,read,read,post,unsubscribe,unconfirmed,read',
-    'Unexpected history: ' + sequence.join());
-  input('#timeline-kind', 'unsubscribe');
-  check(count(rows) === 1, 'Unconfirmed requests must not count as recorded changes');
-  input('#timeline-kind', 'mention');
-  check(count(rows) === 1 && visible(rows + '[data-mentioned=true]'), 'Timeline should distinguish named notifications');
-  direction(named.author, reviewer.path);
-  input('#timeline-agent', data.agents[4].id);
-  direction(named.author, reviewer.path);
-  input('#timeline-agent', data.agents[3].id);
-  check(!visible(rows), 'Named agents without recorded delivery should have no notification event');
-  input('#timeline-agent', reviewer.id);
-  input('#timeline-kind', 'read');
-  check(count(rows) === 3 && $(rows + '[data-partial=false]').textContent.includes(head.text)
-    && $(rows + '[data-partial=true]').textContent.includes(otherReply.text), 'Full and partial retrieval events');
-  input('#timeline-agent', data.agents[1].id);
-  direction(reviewer.path, otherReply.author);
-  input('#timeline-kind', 'reply');
-  direction(otherReply.author, head.author);
-  input('#timeline-kind', 'subscribe');
-  input('#timeline-agent', data.agents[2].id);
-  direction(reviewer.path, data.agents[2].path);
-  input('#timeline-kind', '');
-  input('#timeline-agent', '');
-  check(count(rows + '[data-kind=channel]') === 1 && count(rows + '[data-kind=reply]') === 2,
-    'All-agent timeline should include channel creation and replies');
-  input('#timeline-agent', data.agents[6].id);
-  await new Promise(requestAnimationFrame);
-  check(!pending.length, 'Timeline should reuse cached history without loading other agents');
+  click(agent(6) + ' .related');
+  click(`.post[data-id="${data.board.posts[1].id}"] .show-relations`);
+  check(visible('#relations[data-coverage=none]') && !visible('.relation-read time') && !pending.length,
+    'Refresh should discard the old evidence and require a new explicit read');
 }
 
 async function filterHelpChecks() {
@@ -455,13 +599,6 @@ async function filterHelpChecks() {
   const describes = selector => {
     const text = $(selector).getAttribute('aria-description');
     return text && hint('board').includes(text);
-  };
-  const reachable = selector => {
-    const node = $(selector);
-    const { x, y, width, height } = node.getBoundingClientRect();
-    check(width && height && x >= -1 && x + width <= frame.clientWidth + 1 &&
-      node.contains(doc.elementFromPoint(x + width / 2, y + height / 2)),
-      'Unreachable control ' + selector + ' at ' + frame.clientWidth + 'px');
   };
   function placement(view, control, feed) {
     const bar = $('#' + view + '-hint');
@@ -481,34 +618,38 @@ async function filterHelpChecks() {
   click('#show-tree');
   click(agent(6) + ' .subscriptions');
   placement('board', '#subscription-target', '.board-feed');
-  for (const id of ['#mode-posts', '#mode-subscriptions', '#mode-inbox', '#mode-read', '#board-help']) reachable(id);
+  for (const id of ['#board-mode', '#locate-agent', '#clear-author', '#subscription-target', '#board-help']) reachable(id);
+  input('#subscription-target', '');
+  doc.activeElement.blur();
   const active = hint('board');
   const results = messages => {
     const counts = $('.board-summary [role=status]').textContent.match(/\d+/g);
     return count('.discussion .match') === messages && counts.join() === (chinese ? [1, messages] : [messages, 1]).join();
   };
-  const unchanged = () => $('#mode-subscriptions').ariaPressed === 'true' && results(3);
-  check(active !== overview && describes('#mode-subscriptions') && unchanged(), 'Subscription hint and results');
-  const point = type => $('#mode-inbox').dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
+  const unchanged = () => $('#board-mode').value === 'subscriptions' && results(3);
+  check(active !== overview && describes('#subscription-target') && unchanged(), 'Subscription hint and results');
+  const point = type => $('#channel-filter').dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
   point('pointerover');
-  const inbox = hint('board');
-  check(describes('#mode-inbox') && inbox !== active && unchanged(), 'Hover should preview the inbox');
+  const channel = hint('board');
+  check(describes('#channel-filter') && channel !== active && unchanged(), 'Hover should preview channel help');
   point('pointerout');
   check(hint('board') === active, 'Hover preview did not restore the selected hint');
-  $('#mode-posts').focus();
-  check(describes('#mode-posts') && hint('board') !== active && unchanged(), 'Keyboard should preview sent messages');
-  $('#mode-posts').blur();
+  $('#board-search').focus();
+  check(describes('#board-search') && hint('board') !== active && unchanged(), 'Keyboard should preview search help');
+  $('#board-search').blur();
   check(hint('board') === active, 'Blur did not restore the selected hint');
-  click('#mode-posts');
+  input('#board-mode', 'posts');
   check(hint('board') !== active && results(1), 'Sent filter should update the hint and results');
-  click('#mode-subscriptions');
+  input('#board-mode', 'subscriptions');
+  input('#subscription-target', '');
+  doc.activeElement.blur();
 
   click('#board-help');
   check(visible('#filter-guide:modal'), 'Expected a modal filter guide');
   reachable('#guide-language');
   const language = chinese ? 'en' : 'zh-CN';
   const hintLanguage = () => $('#board-hint .hint-text').lang;
-  const label = $('#mode-subscriptions').textContent;
+  const label = $('#board-mode').selectedOptions[0].textContent;
   click('#guide-language');
   check($('#guide-content').lang === language && $('#guide-content').innerText.includes(label)
     && /\p{Script=Han}/u.test($('#guide-content dd').textContent) !== chinese,
@@ -516,10 +657,10 @@ async function filterHelpChecks() {
   reachable('#close-guide');
   click('#close-guide');
   const translated = hint('board');
-  check(!visible('#filter-guide') && doc.documentElement.lang === locale && $('#mode-subscriptions').textContent === label
+  check(!visible('#filter-guide') && doc.documentElement.lang === locale && $('#board-mode').selectedOptions[0].textContent === label
     && hintLanguage() === language && translated !== active && unchanged(), 'Only explanations should switch language');
   point('pointerover');
-  check(hintLanguage() === language && ![translated, inbox].includes(hint('board')) && unchanged(), 'Translated preview');
+  check(hintLanguage() === language && ![translated, channel].includes(hint('board')) && unchanged(), 'Translated preview');
   point('pointerout');
   check(hint('board') === translated, 'Preview should restore the translated explanation');
   click('#board-help');
@@ -538,29 +679,6 @@ async function filterHelpChecks() {
   check(!pending.length, 'Filter help triggered an extra tool call');
 }
 
-async function batchChecks() {
-  click('#show-timeline');
-  const first = $('#timeline-list').textContent;
-  input('#timeline-page', '1');
-  check($('#timeline-list').textContent !== first, 'Paging through existing events');
-  await new Promise(requestAnimationFrame);
-  check(!pending.length, 'Opening the timeline must not scan histories');
-  click('#load-timeline');
-  const seen = new Set();
-  for (let batch = 0; batch < 2; batch++) {
-    await until(() => pending.length, 'Expected an activity batch');
-    const { agentIds } = pending[0].params.arguments;
-    agentIds.forEach(id => seen.add(id));
-    check(agentIds.length === 16 && seen.size === (batch + 1) * 16, 'Duplicate or incorrectly sized activity batch');
-    if (batch === 1) click('#stop-timeline');
-    const results = agentIds.map(agentId => ({ agentId, partial: false, items: [], changes: [] }));
-    await respond({ structuredContent: { results } },
-      { rootId: data.roots[0].id, agentIds, through: data.capturedAt }, 'thread_tree_activity');
-  }
-  await new Promise(requestAnimationFrame);
-  check(!pending.length, 'Stop should prevent the next activity batch');
-}
-
 async function verify(call) {
   const run = async (fn, ...args) => {
     const { exceptionDetails } = await call('Runtime.evaluate', {
@@ -571,11 +689,14 @@ async function verify(call) {
   const screenshot = async name => {
     if (!output) return;
     await mkdir(output, { recursive: true });
+    await run(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const { data } = await call('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(output, name + '.png'), Buffer.from(data, 'base64'));
   };
+  const resize = (width, height) =>
+    call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   const open = async (width, height, data, locale = 'zh-CN') => {
-    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await resize(width, height);
     await run(host, panel, data, locale);
     await run(initial, locale);
   };
@@ -604,9 +725,19 @@ async function verify(call) {
   const sameName = snapshot();
   const original = sameName.board.posts.at(-1);
   original.authorId = sameName.agents[7].id;
+  original.notifiedPaths = [original.author];
   sameName.board.posts.push({ ...original, id: 'other', threadId: 'other', authorId: sameName.agents[0].id });
   await open(1200, 800, sameName);
   await run(authorChecks);
+
+  const replyOnly = snapshot();
+  const posts = replyOnly.board.posts;
+  replyOnly.board.posts = [posts[0], posts[2]];
+  posts[2].notifiedPaths = [replyOnly.agents[6].path];
+  replyOnly.board.subscriptions = [{ rootId: posts[0].rootId, agentId: replyOnly.agents[6].id,
+    channels: [], threads: [posts[0].id] }];
+  await open(1200, 800, replyOnly);
+  await run(replyOnlyChecks);
 
   const subscribed = snapshot();
   const reviewer = subscribed.agents[6];
@@ -622,6 +753,15 @@ async function verify(call) {
   await screenshot('inbox');
   await run(timelineChecks);
   await screenshot('timeline');
+
+  await open(1500, 880, subscribed, 'en-US');
+  await run(openEvidence);
+  await screenshot('relations');
+  await resize(320, 740);
+  await run(narrowEvidence);
+  await screenshot('relations-narrow');
+  await resize(1500, 880);
+  await run(coverageChecks);
 
   for (const [width, locale] of [[1200, 'en-US'], [320, 'zh-CN'], [320, 'en-US']]) {
     await open(width, 740, subscribed, locale);

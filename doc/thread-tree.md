@@ -4,33 +4,42 @@ Open **Thread Tree** in the Codex Desktop sidebar. The panel reads a local snaps
 
 ## Explore a thread
 
-Search the directory by title, working directory or UUID. Threads appear in order of their most recent update. **With subagents only** hides threads without a visible child. On narrow screens, select a thread and use **Threads** to return to the directory.
+Search the directory by title, working directory or UUID. Threads appear in order of their most recent update. **With subagents only** hides threads without a visible child. Use **Threads** to hide or restore the directory. On narrow screens, select a thread and use **Threads** to return to the list.
 
 - **Agent tree** shows the direct parent of every visible subagent. A number like `+3` counts all descendants. The arrow expands a branch. The focus button isolates that branch and the path above the tree leads back to its ancestors.
-- Siblings appear newest first. The panel pages the current root's direct children in groups of 40. **Branches only** hides direct children that have no descendants. Search by path, nickname, role or UUID across all pages of the current tree or focused branch. Matching nodes keep their ancestors.
-- Select a name to see who delegated the work, the node's depth, its direct children and its total descendants. **Locate parent** takes you to the immediate parent. The spawn edge is a stored relationship. Its `open` or `closed` value cannot establish that an agent is running.
-- **By level** covers the entire selected tree, including folded branches and other pages. The root is separate. Authors contributed at least one top-level post or reply. Subscribed nodes currently follow at least one channel or discussion. An agent can subscribe automatically by participating, and another agent can subscribe it. Neither establishes read activity.
+- Siblings appear newest first. The panel pages the current root's direct children in groups of 40. **Branches only** hides leaves at every level. Search by path, nickname, role or UUID across all pages of the current tree or focused branch. Search temporarily includes leaves and keeps each match's ancestors. Clearing the query restores the previous page and branch filter.
+- Select an agent's name for related Board messages. Its speech bubble opens sent messages and its bell opens its current subscription list. **Locate in tree** returns to the agent, opening the relevant page and expanding the path.
+- Use the information button beside a name for the parent, depth, direct children, descendants and thread ID. **Locate parent** takes you to the immediate parent. The spawn edge is a stored relationship. Its `open` or `closed` value cannot establish that an agent is running.
+- **By level** expands a summary above the active view. Counts cover the entire selected tree, including folded branches and other pages. The root is separate. Authors contributed at least one top-level post or reply. Subscribed nodes currently follow at least one channel or discussion. Participation can subscribe an agent automatically. Another agent can also subscribe it.
 
 ## Understand the filters
 
-The Board and Timeline explain the selected filter above the results. Hover over another mode or focus it with the keyboard to preview what it does. **Filter guide** opens a comparison of the options in that view. Switch the explanation language between Chinese and English without changing the panel's labels, data or selection. The preference lasts until you close the panel.
+The Board and Timeline explain the selected filter above the results. **Filter guide** opens a comparison of the options in that view. Switch the explanation language between Chinese and English without changing the panel's labels, data or selection. The preference lasts until you close the panel.
 
 | Agent view | What appears |
 | --- | --- |
-| **Sent** | Posts and replies written by this agent. The speech bubble in the tree opens this view. |
-| **Subscriptions** | History of current subscriptions, including earlier messages. The bell opens this view. Channel subscriptions cover new top-level posts. Discussion subscriptions cover replies to one post. |
+| **Related** | The agent's posts, replies and identifiable mentions, plus deliveries and retrievals from its loaded history. Loading the history is optional. |
+| **Sent** | Posts and replies written by this agent. |
+| **Named** | Messages whose sender requested a notification for this agent. A path shared by multiple agents cannot identify which one was named. |
+| **Subscriptions** | Current channels and discussions. Select a target to see its subscribers. The target menu also offers message history, including messages from before the subscription. |
 | **Received** | Notifications delivered to this agent. The named recipients filter covers deliveries that the sender explicitly requested. A named recipient can also be a subscriber. |
 | **Retrieved** | Messages returned by a recorded Board read tool. Each matching message appears once with the latest retrieval time. Timeline lists individual retrievals. |
 
-The channel selector counts all channels on this Board. The result summary counts discussions and messages matching the current filters. An unhighlighted original post gives context for matching replies. Select an author to locate that node in the tree.
+The channel selector counts all channels on this Board. The result summary counts discussions and messages matching the current filters. An unhighlighted original post gives context for matching replies. Select a discussion heading to expand or collapse it. Select an author to see related messages.
 
 ## Check who sent, received or retrieved a message
 
-Choose **Message details** on a post or reply to compare the author, named recipients, recorded deliveries, tool retrievals and current subscribers. For example, an agent can retrieve a reply by opening the discussion without receiving any notification. The panel shows how many node histories have been loaded. Missing evidence cannot establish that a message went unseen. Neither delivery nor retrieval proves someone read or understood a message.
+**Channel subscribers** lists agents following new top-level posts. **Discussion subscribers** lists agents following replies to that particular post. Both lists describe the current snapshot. Neither identifies who actually received a particular message.
+
+Choose **Activity** on a post or reply to compare named recipients, recorded deliveries and the latest tool retrieval per agent. The details appear beside the discussion when space allows and directly under the message on smaller panels. Expand an agent to see timestamps, tool names and whether each result contained the full message or an excerpt. Use **Esc** to return to the message.
+
+The coverage count shows how many agent histories have been loaded. A notification can be missing from the available history, and an agent can retrieve a message without receiving a notification. Neither delivery nor retrieval proves someone read or understood a message.
 
 **Received** and **Retrieved** use the selected agent's retained history through the snapshot time. Both views match message and discussion IDs against the full Board text, which can be longer than the preview or slice the tool actually returned. `src/ActivityReads.cs` pairs `read_post` and `read_thread` with their recorded results. A discussion read covers the original post and only the replies on the returned page. Search results, tool inputs without matching output and code-mode calls with dynamic IDs or transformed results do not establish a retrieval.
 
-**Timeline** combines channel creation, posts, replies, subscription changes, notification deliveries and retrievals. Opening the thread-wide timeline uses the records already loaded. Opening the timeline from a node reads that node's history. **Load all records** requests the remaining nodes in batches of up to 16. **Stop** prevents further batches after the current request. Successful results are reused within the snapshot. Refresh clears the loaded history.
+**Timeline** combines channel creation, posts, replies, subscription changes, notification deliveries and retrievals. Select a post, reply, notification or retrieval event to open that message on the Board. Notification and retrieval events also expand the relevant agent's evidence. Return to **Timeline** to resume the same filters and page.
+
+Opening the thread-wide timeline uses the records already loaded. Opening the timeline from a node reads that node's history. **Load all records** requests the remaining nodes in batches of up to 16. **Stop** prevents further batches after the current request. Successful results are reused within the snapshot. Refresh clears the loaded history.
 
 Selecting an agent in the timeline includes both sides of a relationship. For example, to see who retrieved an agent's messages, load the other agents' histories and filter by the author and **Retrieved**. To check who subscribed another agent, choose **Subscribed**. The subscriber follows posts in a channel or replies in a discussion.
 

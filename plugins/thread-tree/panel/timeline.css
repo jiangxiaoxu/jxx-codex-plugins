@@ -1,20 +1,23 @@
 #timeline-view {
+  container: timeline / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   flex: 1;
+  overflow: auto;
   font-size: 13px;
   overflow-wrap: anywhere;
 }
 #timeline-tools {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, .8fr) minmax(0, 1.4fr);
-  padding: 14px var(--gap) 8px;
+  grid-template-columns: 1fr 1.2fr 1fr 1.4fr;
+  padding: 11px var(--gap) 8px;
   gap: 8px;
 }
 #timeline-tools select { padding-inline: 7px; text-overflow: ellipsis; }
-#timeline-feed { overflow: auto; overscroll-behavior: contain; }
+#timeline-feed { flex: 1; min-height: 100px; overflow: auto; overscroll-behavior: contain; }
+#timeline-members:not(:empty) { padding: 0 var(--gap) 8px; }
 #timeline-actions, #timeline-bar, .timeline-pages {
   display: flex;
   align-items: center;
@@ -26,7 +29,8 @@
 }
 #timeline-actions { padding: 2px var(--gap) 10px; }
 #timeline-status { flex: 1 1 170px; }
-#timeline-actions button { font-size: 12px; }
+#timeline-actions button { font-size: 12px; padding: 5px 8px; }
+#timeline-locate { color: var(--accent); border: none; }
 #load-timeline { background: var(--tint); color: var(--accent); }
 #load-timeline:hover { border-color: var(--accent); }
 #timeline-current {
@@ -38,7 +42,8 @@
 #timeline-current summary { cursor: pointer; }
 #timeline-current p, #timeline-states div { margin-top: 6px; }
 #timeline-states { color: var(--ink); }
-#timeline-bar { padding: 7px var(--gap); border-bottom: 1px solid var(--line); }
+#timeline-bar { padding: 12px var(--gap) 6px; }
+#timeline-bar h2 { margin-right: 6px; font-size: 15px; color: var(--ink); }
 #timeline-order { font-size: 12px; border: none; padding: 5px 7px; }
 .timeline-pages { margin-left: auto; }
 #timeline-current .timeline-pages { margin-top: 6px; }
@@ -46,63 +51,76 @@
 .timeline-pages select { padding: 3px 6px; }
 #timeline-list { padding: 0 var(--gap); }
 #timeline-list article {
-  --tone: var(--accent);
-  position: relative;
-  margin-left: 5px;
-  padding: 11px 0 11px 17px;
-  border-inline-start: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) auto;
+  gap: 2px 7px;
+  align-items: start;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
 }
-#timeline-list article[data-kind=notice] { --tone: #ceabfa; }
-#timeline-list article[data-kind=read] { --tone: #f2abb7; }
-#timeline-list article[data-kind=subscribe] { --tone: #91c0fd; }
-#timeline-list article[data-kind=unsubscribe] { --tone: #ebbf79; }
-#timeline-list article[data-kind=unconfirmed] { --tone: var(--muted); }
-#timeline-list article::before {
+#timeline-list article:has(.timeline-message) { cursor: pointer; }
+#timeline-list article:has(.timeline-message):is(:hover, :focus-within) { background: var(--hover); }
+#timeline-list .timeline-message {
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+#timeline-list .timeline-message::before {
   content: "";
-  position: absolute;
-  top: 17px;
-  left: -4px;
   width: 7px;
   height: 7px;
-  background: var(--tone);
-  border-radius: 50%;
-  box-shadow: 0 0 0 4px var(--page);
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
 }
-#timeline-list article > div {
+#timeline-list article:is(:hover, :focus-within) .timeline-message { color: var(--accent); }
+#timeline-list .timeline-meta {
   display: flex;
-  gap: 4px 9px;
+  gap: 2px 9px;
   align-items: baseline;
   flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--muted);
 }
-#timeline-list strong { font-weight: 600; color: var(--tone); }
-#timeline-list .timeline-action { min-width: 0; line-height: 1.65; }
-#timeline-list time { font-variant-numeric: tabular-nums; margin-left: auto; }
+#timeline-list .timeline-action { min-width: 0; font-size: 13px; color: var(--ink); }
+#timeline-list strong { font-weight: 500; }
+#timeline-list time { font-variant-numeric: tabular-nums; line-height: 1.65; }
+#timeline-list time span { display: block; }
 #timeline-view .timeline-locate {
   max-width: 100%;
   padding: 0;
   border: none;
   border-radius: 3px;
-  font: 12px/1.5 var(--mono);
-  color: var(--ink);
+  font: 500 13px/1.5 var(--mono);
+  color: var(--accent);
   background: transparent;
-  text-decoration: underline var(--edge);
   text-underline-offset: 3px;
   text-align: start;
   overflow-wrap: anywhere;
 }
-#timeline-view .timeline-locate.selected { color: var(--accent); background: var(--tint); font-weight: 600; }
-#timeline-view .timeline-locate:hover { color: var(--accent); text-decoration-color: currentColor; }
-#timeline-list p { margin-top: 5px; white-space: pre-wrap; max-width: 90ch; line-height: 1.6; font-size: 14px; }
-#timeline-list summary { margin-top: 5px; cursor: pointer; max-width: 90ch; }
+#timeline-view .timeline-locate.selected { background: var(--tint); font-weight: 600; }
+#timeline-view .timeline-locate:hover { text-decoration: underline; }
+#timeline-list p { margin-top: 2px; white-space: pre-wrap; max-width: 95ch; }
+#timeline-list summary { margin-top: 2px; cursor: pointer; max-width: 95ch; }
+#timeline-list details[open] p { color: var(--ink); cursor: text; font-size: 13px; }
 #timeline-view small { color: var(--muted); font-size: 12px; }
-#timeline-list small, #timeline-states small { display: block; margin-top: 5px; }
-@media (max-width: 840px) {
-  #timeline-tools { grid-template-columns: minmax(0, 1fr) minmax(0, .85fr); gap: 6px; padding-top: 10px; }
-  #timeline-search { grid-column: 1 / -1; }
+#timeline-list small, #timeline-states small { display: block; margin-top: 2px; }
+@container timeline (max-width: 650px) {
+  #timeline-tools { grid-template-columns: 1fr 1.25fr; gap: 6px; padding-top: 8px; }
+}
+@container timeline (max-width: 450px) {
+  #timeline-status { flex-basis: 100%; }
+  #timeline-list article { grid-template-columns: minmax(0, 1fr) auto; padding-inline: 0; }
+  #timeline-list time span { display: inline; margin-left: 8px; }
+  #timeline-list article > div { grid-column: 1; }
+  #timeline-list .timeline-message { grid-column: 2; grid-row: 1 / span 2; }
 }
 @media (max-height: 550px) {
-  #timeline-view { overflow: auto; }
-  #timeline-feed { overflow: visible; }
+  #timeline-feed { flex: none; overflow: visible; }
 }

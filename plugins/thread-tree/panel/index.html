@@ -16,6 +16,10 @@
     </h1>
     <div class="sync">
       <span id="snapshot-time" role="status"></span>
+      <button id="toggle-directory" aria-expanded="true" aria-controls="directory">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        <span data-zh="线程列表">Threads</span>
+      </button>
       <button id="refresh" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"/></svg>
         <span data-zh="刷新">Refresh</span>
@@ -44,15 +48,37 @@
           <p id="project"></p>
         </div>
         <div class="tabs">
-          <button id="show-tree" aria-pressed="true" aria-controls="tree-view"><span data-zh="派发树">Agent tree</span><span id="agent-count"></span></button>
+          <button id="show-tree" aria-pressed="true" aria-controls="tree-view"><span data-zh="Agent 树">Agent tree</span><span id="agent-count"></span></button>
           <button id="show-board" aria-pressed="false" aria-controls="board-view">Board <span id="post-count"></span></button>
           <button id="show-timeline" aria-pressed="false" aria-controls="timeline-view" data-zh="时间线">Timeline</button>
-          <button id="show-levels" aria-haspopup="dialog" data-zh="分层统计">By level</button>
+          <button id="show-levels" aria-expanded="false" aria-controls="levels" data-zh="分层统计">By level</button>
         </div>
+        <section id="levels" hidden aria-labelledby="levels-title">
+          <div class="heading">
+            <h2 id="levels-title" data-zh="Board 分层统计">Board activity by level</h2>
+            <button id="close-levels" data-zh="关闭">Close</button>
+          </div>
+          <p id="levels-scope"></p>
+          <div class="level-table">
+            <table>
+              <thead><tr>
+                <th data-zh="派发层级">Depth</th>
+                <th data-zh="节点">Nodes</th>
+                <th data-zh="发言节点">Authors</th>
+                <th data-zh="有订阅">Subscribed</th>
+                <th data-zh="主帖">Posts</th>
+                <th data-zh="回复">Replies</th>
+              </tr></thead>
+              <tbody id="level-rows"></tbody>
+            </table>
+          </div>
+          <p data-zh="发言包括主帖和回复。有订阅指当前订阅了频道或讨论的节点，包含自动订阅和代订阅。订阅本身不能证明通知送达。">Authors posted or replied. Current subscriptions include automatic and delegated subscriptions. A subscription alone cannot establish delivery.</p>
+          <p id="unassigned"></p>
+        </section>
         <section id="tree-view" aria-labelledby="show-tree">
           <div class="tools">
             <input id="agent-search" type="search" placeholder="Agent, role or ID" data-zh="搜索代理、角色或 ID" maxlength="256">
-            <label id="branches" hidden><input type="checkbox" id="only-branches"><span data-zh="仅看分支">Branches only</span></label>
+            <label id="branches"><input type="checkbox" id="only-branches"><span data-zh="仅看分支">Branches only</span></label>
             <button id="expand-all" data-zh="全部展开">Expand all</button>
             <button id="collapse-all" data-zh="全部折叠">Collapse all</button>
           </div>
@@ -60,7 +86,7 @@
           <div class="overview">
             <div id="tree-summary" role="status"></div>
             <span data-zh="发言">Sent</span>
-            <span data-zh="当前订阅">Subscriptions</span>
+            <span data-zh="订阅">Subscriptions</span>
             <span data-zh="创建时间">Created</span>
           </div>
           <p id="tree-notice" hidden></p>
@@ -87,49 +113,6 @@
     <button id="close-guide" data-zh="关闭">Close</button>
   </div>
   <dl id="guide-content"></dl>
-</dialog>
-<dialog id="relations" aria-labelledby="relation-title">
-  <div class="heading">
-    <h2 id="relation-title" data-zh="消息关系">Message details</h2>
-    <button id="close-relations" data-zh="关闭">Close</button>
-  </div>
-  <div class="relation-body">
-    <p id="relation-topic"></p>
-    <dl>
-      <dt data-zh="发言人">Sent by</dt><dd id="relation-sent"></dd>
-      <dt id="relation-reply-label" data-zh="回复的主帖">Reply to</dt><dd id="relation-reply"></dd>
-      <dt data-zh="发件人点名">Named by sender</dt><dd id="relation-named"></dd>
-      <dt data-zh="收到通知">Notification delivered to</dt><dd id="relation-delivered"></dd>
-      <dt data-zh="用工具取回">Retrieved by</dt><dd id="relation-read"></dd>
-      <dt id="relation-target"></dt><dd id="relation-followers"></dd>
-      <dt id="other-target"></dt><dd id="other-followers"></dd>
-    </dl>
-    <p id="relation-coverage"></p>
-    <p data-zh="点名和订阅都不能证明送达。工具取回可能只有预览，无法确认是否读完。">A mention or subscription alone cannot prove delivery. A tool may return just a preview. Read status is unknown.</p>
-    <button id="relation-timeline" data-zh="去时间线读取更多节点">Open timeline to load more agents</button>
-  </div>
-</dialog>
-<dialog id="levels" aria-labelledby="levels-title">
-  <div class="heading">
-    <h2 id="levels-title" data-zh="Board 分层统计">Board activity by level</h2>
-    <button id="close-levels" data-zh="关闭">Close</button>
-  </div>
-  <p id="levels-scope"></p>
-  <div class="level-table">
-    <table>
-      <thead><tr>
-        <th data-zh="派发层级">Depth</th>
-        <th data-zh="节点">Nodes</th>
-        <th data-zh="发言节点">Authors</th>
-        <th data-zh="有订阅">Subscribed</th>
-        <th data-zh="主帖">Posts</th>
-        <th data-zh="回复">Replies</th>
-      </tr></thead>
-      <tbody id="level-rows"></tbody>
-    </table>
-  </div>
-  <p data-zh="发言包括主帖和回复。有订阅指当前订阅了频道或讨论的节点，包含自动订阅和代订阅。Board 不记录谁读过消息。">Authors posted or replied. Current subscriptions include automatic and delegated subscriptions. The Board does not track who read a message.</p>
-  <p id="unassigned"></p>
 </dialog>
 <dialog id="details" aria-labelledby="details-name">
   <div class="heading">
