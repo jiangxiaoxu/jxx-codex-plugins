@@ -74,7 +74,22 @@ class Peer:
 
 class Harness(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ta-")))
+        temp = tempfile.TemporaryDirectory(prefix="ta-")
+        self.home = Path(temp.name)
+
+        def cleanup_home():
+            # Windows can keep the executable mapped briefly after listener shutdown.
+            deadline = time.monotonic() + 2
+            while True:
+                try:
+                    temp.cleanup()
+                    return
+                except PermissionError as error:
+                    if Path(error.filename or "").name != EXE.name or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+
+        self.addCleanup(cleanup_home)
         control = self.home / "app-server-control"
         control.mkdir()
         self.endpoint = control / "app-server-control.sock"

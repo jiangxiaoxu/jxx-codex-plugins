@@ -5,13 +5,9 @@ from uuid import uuid4
 
 from support import Harness
 
-PROMPT = """请用 $thread-memory 恢复当前线程的上下文，从中断处继续完成任务。
+PROMPT = """请用 $thread-memory 恢复上下文，结合主题笔记和跨窗口历史记录核实任务目标、约束及进度。
 
-查看 memory overview 和相关主题笔记，用 windows 和 transcript 从中断处往前跨窗口回读，按需用 search 和 read 补查原始记录。以最新有效指令为准，核对目标、约束和验收要求。
-
-结合工作区、执行结果和进行中的任务核实进度，避免重复操作。涉及多 Agent 时查阅 Board 核对分工和交接。
-
-在原有权限和限制内直接续做、验证并交付，无需例行确认。已完成则给出结果，确实受阻时说明原因和所需信息。"""
+遵循最新有效指令和原有权限，从中断处继续完成任务，验证并交付，无需例行确认。"""
 
 
 def new_id():
