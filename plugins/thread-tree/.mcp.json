@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "thread-tree": {
+      "type": "stdio",
+      "command": "./bin/Thread-Tree.exe",
+      "env": { "CODEX_MCP_PROTOCOL_VERSION": "2026-07-28" },
+      "cwd": ".",
+      "tool_timeout_sec": 120,
+      "env_vars": ["CODEX_HOME", "CODEX_SQLITE_HOME"]
+    }
+  }
+}

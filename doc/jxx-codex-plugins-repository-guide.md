@@ -10,6 +10,7 @@ This repository is a local Codex plugin marketplace. It has no root-level packag
 | `context-window-rollover-reminder` | `plugins/context-window-rollover-reminder/hooks/`, `skills/`, `scripts/`, and `tests/` | Run Python unittest discovery, the audit skill validator, and the plugin manifest validator. |
 | `subagent-reasoning-cap` | `plugins/subagent-reasoning-cap/src/` and `hooks/` | Build the Windows x64 Native AOT executable, verify hook stdin/stdout, and validate the plugin manifest. |
 | `thread-memory` | `plugins/thread-memory/src/`, `cli/`, `hooks/`, `imaging/`, `panel/`, and `skills/thread-memory/` | Package the Windows x64 Native AOT binaries, run the C# verification scripts, and validate the skill and plugin manifest. |
+| `thread-tree` | `plugins/thread-tree/src/`, `panel/`, `.mcp.json`, and `tests/` | Publish the Windows x64 Native AOT executable, run the isolated snapshot and browser tests and validate the manifest. |
 | `thread-error-recovery` | `plugins/thread-error-recovery/src/`, `panel/`, `.mcp.json`, and `tests/` | Publish the Windows x64 Native AOT executable, run the isolated integration tests and validate the manifest. |
 
 For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, marketplace entry, and root README inventory aligned when plugin identity, placement, or availability changes.
@@ -31,6 +32,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Thread Memory panel and cleanup | `plugins/thread-memory/panel/`, its bundled resources in `panel/assets/`, and `.mcp.json`. |
 | Rollout inspection, search, recovery, and attachment export | `plugins/thread-memory/cli/`, the Thread Memory skill and references, and plugin tests. |
 | Thread Memory thumbnail decoding and encoding | `plugins/thread-memory/imaging/`, the CLI's `ThumbnailNative.cs`, and `tests/verify-media.cs`. |
+| Unarchived thread trees, Board and activity timeline | [Thread Tree](thread-tree.md) uses `src/ThreadIndex.cs` for spawn relationships, `src/Board.cs` for local messages, `src/Activity*.cs` and `src/Notifications.cs` for recorded events, `src/Panel.cs` and `src/Snapshots.cs` for the MCP App and snapshot delivery, and `panel/` for the views. |
 
 ## Validation Routing
 
@@ -68,6 +70,16 @@ From `plugins/task-memory`:
 ```text
 npm test
 npm pack --dry-run --json
+```
+
+### `thread-tree`
+
+First [publish Thread Tree](thread-tree.md#build-and-validate) with its embedded panel assets. From the repository root with Python 3.11+, Node.js 24 and Chrome or Edge:
+
+```text
+python -B -m unittest discover -s plugins/thread-tree/tests -p "test_*.py" -v
+node plugins/thread-tree/tests/verify-ui.mjs
+python <plugin-creator>/scripts/validate_plugin.py plugins/thread-tree
 ```
 
 ### `thread-error-recovery`

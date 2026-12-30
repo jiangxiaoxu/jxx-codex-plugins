@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Thread Tree</title>
+  <!--STYLE-->
+</head>
+<body>
+<main>
+  <header>
+    <h1>
+      <svg class="brand" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="5" r="3"/><path d="M5 8v8q0 4 4 4h7M5 8q0 3 4 3h7"/><circle cx="19" cy="11" r="3"/><circle cx="19" cy="20" r="3"/></svg>
+      Thread Tree <small>v<!--VERSION--></small>
+    </h1>
+    <div class="sync">
+      <span id="snapshot-time" role="status"></span>
+      <button id="refresh" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10A9 9 0 1 0 19 18M21 4v6h-6"/></svg>
+        <span data-zh="刷新">Refresh</span>
+      </button>
+    </div>
+  </header>
+  <p id="error" role="alert" hidden></p>
+  <div id="workspace">
+    <nav id="directory" aria-labelledby="directory-title">
+      <div class="filters">
+        <div class="heading">
+          <h2 id="directory-title" data-zh="未归档线程">Unarchived threads</h2>
+          <span id="thread-count" role="status"></span>
+        </div>
+        <input id="thread-search" type="search" placeholder="Title, project or ID" data-zh="搜索标题、项目或 ID" maxlength="256">
+        <label><input id="with-agents" type="checkbox"><span data-zh="仅显示有子代理的线程">With subagents only</span></label>
+      </div>
+      <ul id="threads"></ul>
+    </nav>
+    <section id="workspace-detail" aria-labelledby="tree-title">
+      <button id="back"><span aria-hidden="true">‹</span> <span data-zh="线程列表">Threads</span></button>
+      <p id="empty" class="empty"></p>
+      <div id="selection" hidden>
+        <div class="identity">
+          <h2 id="tree-title"></h2>
+          <p id="project"></p>
+        </div>
+        <div class="tabs">
+          <button id="show-tree" aria-pressed="true" aria-controls="tree-view"><span data-zh="派发树">Agent tree</span><span id="agent-count"></span></button>
+          <button id="show-board" aria-pressed="false" aria-controls="board-view">Board <span id="post-count"></span></button>
+          <button id="show-timeline" aria-pressed="false" aria-controls="timeline-view" data-zh="时间线">Timeline</button>
+          <button id="show-levels" aria-haspopup="dialog" data-zh="分层统计">By level</button>
+        </div>
+        <section id="tree-view" aria-labelledby="show-tree">
+          <div class="tools">
+            <input id="agent-search" type="search" placeholder="Agent, role or ID" data-zh="搜索代理、角色或 ID" maxlength="256">
+            <label id="branches" hidden><input type="checkbox" id="only-branches"><span data-zh="仅看分支">Branches only</span></label>
+            <button id="expand-all" data-zh="全部展开">Expand all</button>
+            <button id="collapse-all" data-zh="全部折叠">Collapse all</button>
+          </div>
+          <div id="trail" hidden></div>
+          <div class="overview">
+            <div id="tree-summary" role="status"></div>
+            <span data-zh="发言">Posts</span>
+            <span data-zh="订阅">Following</span>
+            <span data-zh="创建时间">Created</span>
+          </div>
+          <div id="tree-scroll">
+            <ul id="tree"></ul>
+            <p id="tree-empty" class="empty" hidden></p>
+          </div>
+          <div id="pages" hidden>
+            <label for="page" data-zh="直属子代理">Direct agents</label>
+            <select id="page"></select>
+            <button id="prev">‹</button><button id="next">›</button>
+          </div>
+        </section>
+        <section id="board-view" aria-labelledby="show-board" hidden></section>
+        <section id="timeline-view" aria-labelledby="show-timeline" hidden></section>
+      </div>
+    </section>
+  </div>
+</main>
+<dialog id="levels" aria-labelledby="levels-title">
+  <div class="heading">
+    <h2 id="levels-title" data-zh="Board 分层统计">Board activity by level</h2>
+    <button id="close-levels" data-zh="关闭">Close</button>
+  </div>
+  <p id="levels-scope"></p>
+  <div class="level-table">
+    <table>
+      <thead><tr>
+        <th data-zh="派发层级">Depth</th>
+        <th data-zh="节点">Nodes</th>
+        <th data-zh="发言节点">Authors</th>
+        <th data-zh="有订阅">Subscribed</th>
+        <th data-zh="主帖">Posts</th>
+        <th data-zh="回复">Replies</th>
+      </tr></thead>
+      <tbody id="level-rows"></tbody>
+    </table>
+  </div>
+  <p data-zh="发言包括主帖和回复。有订阅指当前订阅了频道或讨论的节点，包含自动订阅和代订阅。Board 不记录谁读过消息。">Authors posted or replied. Current subscriptions include automatic and delegated subscriptions. The Board does not track who read a message.</p>
+  <p id="unassigned"></p>
+</dialog>
+<dialog id="details" aria-labelledby="details-name">
+  <div class="heading">
+    <h2 id="details-name"></h2>
+    <button id="close-details" data-zh="关闭">Close</button>
+  </div>
+  <dl id="metadata"></dl>
+  <div id="node-actions">
+    <button id="view-posts" data-zh="发言">Posts</button>
+    <button id="view-subscriptions" data-zh="当前订阅">Following</button>
+    <button id="view-inbox" data-zh="收到的通知">Notifications</button>
+    <button id="view-timeline" data-zh="时间线">Timeline</button>
+  </div>
+  <div class="copy">
+    <button id="copy-id" data-zh="复制线程 ID">Copy thread ID</button>
+    <span id="copy-status" role="status"></span>
+  </div>
+</dialog>
+<!--SCRIPT-->
+</body>
+</html>

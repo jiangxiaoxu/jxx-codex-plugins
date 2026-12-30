@@ -54,6 +54,18 @@
       "category": "Productivity"
     },
     {
+      "name": "thread-tree",
+      "source": {
+        "source": "local",
+        "path": "./plugins/thread-tree"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
       "name": "thread-error-recovery",
       "source": {
         "source": "local",
