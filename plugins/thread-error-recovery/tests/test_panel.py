@@ -17,7 +17,7 @@ class PanelTests(Harness):
         for tool in tools.values():
             self.assertEqual(tool["_meta"]["ui"]["visibility"], ["app"])
         actions = tools["recovery_control"]["inputSchema"]["properties"]["action"]["enum"]
-        self.assertCountEqual(actions, ["start", "stop", "restart", "resetStats"])
+        self.assertCountEqual(actions, ["start", "stop", "restart", "resetStats", "backfill"])
         panel = tools["recovery_panel"]
         self.assertIn({"type": "global"}, panel["_meta"]["openai/ui"]["entrypoints"])
         icon = panel["icons"][0]["src"]
@@ -33,6 +33,7 @@ class PanelTests(Harness):
         self.assertIn("recovery_status", html["text"])
         self.assertIn("recovery_control", html["text"])
         self.assertIn("resetStats", html["text"])
+        self.assertIn("backfill", html["text"])
         self.exit_process(client)
 
         # The listener still completes its handshake after the catalog host exits.

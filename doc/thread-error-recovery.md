@@ -10,9 +10,19 @@ The panel counts distinct failed turns with the `cyberPolicy` error observed by 
 
 Chats appear in order of last error, with the newest expanded by default. Expand a chat to see the main thread and each affected subagent, their counts, names, available agent paths, full selectable thread IDs and last error times. The listener follows parent links for nested agents. A chat can show zero main-thread errors when only a subagent failed.
 
-**Reset statistics** asks for confirmation and clears counts for all chats, even while stopped. It leaves the activity list, listener settings and pending recovery checks intact. Counts survive listener restarts. There is no historical backfill.
+**Reset statistics** asks for confirmation and clears counts for all chats, even while stopped. It leaves the activity list, listener settings and pending recovery checks intact. Counts survive listener restarts.
 
 [WatcherStatistics.cs](../plugins/thread-error-recovery/src/WatcherStatistics.cs) saves names and paths supplied by the app server. [ThreadLabels.cs](../plugins/thread-error-recovery/src/ThreadLabels.cs) looks up the displayed thread and root IDs in the local Codex thread index in read-only mode. If that index is unavailable, the panel uses saved labels and falls back to IDs.
+
+## Manual history backfill
+
+Choose **Backfill history** to add previously missed failures, including those before the last reset. Opening the panel does not run a scan. The action is available while the listener is stopped. It never starts a turn, requests recovery or changes the watcher queue.
+
+The panel shows the last run time, newly added failures, distinct failures already counted and any unreadable sources skipped. The scan runs in the background. Keep the panel host running until the result appears. If the host is terminated mid-scan, run it again. The import commits in one transaction, and a second panel cannot start another scan or reset statistics during the operation.
+
+[History.cs](../plugins/thread-error-recovery/src/History.cs) combines structured failures in the local Codex `thread_history_1.sqlite` index with [rollout records](../plugins/thread-error-recovery/src/HistoryRollouts.cs) in `sessions` and `archived_sessions`, including Zstandard-compressed JSONL. It ignores message text, malformed records and lines over 32 MiB. Only available local evidence can be restored. A failure missing from both sources cannot be reconstructed.
+
+[StatisticsBackfill.cs](../plugins/thread-error-recovery/src/StatisticsBackfill.cs) merges results using the same thread and turn IDs as the live listener. An obsolete index thread ID can be matched to a single archived completion with the same turn ID and completion second. Confirmed aliases are retained until reset. The start time shown in the panel expands to include older failures without changing the cutoff for live notifications.
 
 ## Local storage
 
@@ -38,7 +48,7 @@ Pending checks and recent attempts live under `$CODEX_HOME/state/plugins/thread-
 
 ## Build and validate
 
-Use the .NET 10 SDK or later with Windows x64 Native AOT build tools. Run from the repository root. The build embeds the HTML and sidebar icon. Copy only the executable into the package. Keep the packaged third-party notices aligned with the runtime, SQLite provider and Tomlyn versions.
+Use the .NET 10 SDK or later with Windows x64 Native AOT build tools. Run from the repository root. The build embeds the HTML and sidebar icon. Copy only the executable into the package. Keep the packaged third-party notices aligned with the runtime, SQLite provider, ZstdSharp.Port and Tomlyn versions.
 
 ```powershell
 $plugin = 'plugins/thread-error-recovery'

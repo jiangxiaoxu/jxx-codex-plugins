@@ -58,6 +58,9 @@
     #metadata { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
     #metadata span { white-space: nowrap; }
     #statistics { margin-bottom: 24px; }
+    #backfill-hint { margin-top: 6px; }
+    #backfill-status { color: var(--tone, var(--ink)); font-variant-numeric: tabular-nums; }
+    #backfill-status[data-state="completed"] { --tone: var(--success); }
     dl { display: flex; background: var(--surface); margin: 12px 0; padding: 12px 0; border-radius: 10px; }
     dl div { flex: 1; padding: 0 12px; }
     dl div + div { border-left: 1px solid var(--line); }
@@ -131,8 +134,13 @@
         <h2 id="stats-heading">Cyber policy errors</h2>
         <p id="since"></p>
       </div>
-      <div class="actions"><button id="resetStats" hidden>Reset statistics</button></div>
+      <div class="actions">
+        <button id="backfill" aria-describedby="backfill-hint" hidden>Backfill history</button>
+        <button id="resetStats" hidden>Reset statistics</button>
+      </div>
     </div>
+    <p id="backfill-hint" hidden>Backfill adds missing errors from local history, including those from before the last reset. It never resumes threads.</p>
+    <p id="backfill-status" role="status"></p>
     <p id="stats-error" role="alert" hidden></p>
     <dl id="totals">
       <div><dt>Total</dt><dd id="total">—</dd></div>
@@ -151,7 +159,7 @@
 </main>
 <dialog id="reset-dialog" aria-labelledby="reset-heading">
   <h2 id="reset-heading">Reset statistics for all chats?</h2>
-  <p>This permanently clears the error counts for every thread. Recent activity and listener settings stay unchanged.</p>
+  <p>This clears the error counts for every thread. Backfill can restore errors from local history. Recent activity and listener settings stay unchanged.</p>
   <div class="actions">
     <button id="cancel-reset" autofocus>Cancel</button>
     <button id="confirm-reset">Reset statistics</button>
@@ -307,7 +315,7 @@
     $("stats-error").textContent = stats?.error || "";
     $("stats-error").hidden = !stats?.error;
     $("since").textContent = stats?.since ? "Since " + new Date(stats.since).toLocaleString() : "";
-    $("resetStats").hidden = !stats || !!stats.error;
+    $("backfill-hint").hidden = $("backfill").hidden = $("resetStats").hidden = !stats || !!stats.error;
     $("unclassified").hidden = !stats?.unknown;
     for (const id of ["total", "main", "subagent", "unknown"])
       $(id).textContent = stats?.[id]?.toLocaleString() ?? "—";
@@ -337,6 +345,23 @@
     }
   }
 
+  let backfilling = false;
+  function backfillStatus(job) {
+    backfilling = job?.status === "running";
+    if (backfilling && $("reset-dialog").open) $("reset-dialog").close();
+    const status = $("backfill-status");
+    status.dataset.state = job?.status ?? "";
+    const finished = job?.finishedAt ? " · " + new Date(job.finishedAt).toLocaleString() : "";
+    let message = "";
+    if (backfilling) message = "Scanning local history…";
+    else if (job?.status === "error") message = "Backfill failed. " + (job.error || "Try again.") + finished;
+    else if (job?.status === "completed") {
+      message = `Last backfill${finished} · Added ${job.added.toLocaleString()} · Duplicates ${job.duplicates.toLocaleString()}`;
+      if (job.skipped) message += " · Unreadable sources skipped " + job.skipped.toLocaleString();
+    }
+    if (status.textContent !== message) status.textContent = message;
+  }
+
   function render(state) {
     $("status").dataset.state = state.status;
     $("status").textContent = labels[state.status] ?? state.status;
@@ -350,6 +375,7 @@
     startedAt = state.startedAt;
     uptime();
     statistics(state.statistics);
+    backfillStatus(state.backfill);
     historyRows(state.history ?? []);
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   }
@@ -363,7 +389,8 @@
     clearTimeout(poll);
     $("refresh").disabled = true;
     if (action) {
-      if (action !== "resetStats") {
+      if (action === "backfill") backfillStatus({status: "running"});
+      else if (action !== "resetStats") {
         $("status").textContent = {start: "Starting…", stop: "Stopping…", restart: "Restarting…"}[action];
         $("message").textContent = "";
       }
@@ -398,6 +425,7 @@
       $("error").textContent = error.message;
       $("error").hidden = false;
       statistics(null);
+      backfillStatus(null);
       $("status").textContent = "Status unavailable";
       $("status").dataset.state = "error";
       $("message").textContent = "";
@@ -408,12 +436,13 @@
       if (!closed && current === revision) {
         busy = false;
         for (const button of document.querySelectorAll("button")) button.disabled = false;
-        if (connected && !document.hidden) poll = setTimeout(() => refresh(), 3000);
+        $("backfill").disabled = $("resetStats").disabled = backfilling;
+        if (connected && !document.hidden) poll = setTimeout(() => refresh(), backfilling ? 1000 : 3000);
       }
     }
   }
 
-  for (const action of ["start", "stop", "restart"]) $(action).onclick = () => refresh(action);
+  for (const action of ["start", "stop", "restart", "backfill"]) $(action).onclick = () => refresh(action);
   $("resetStats").onclick = () => $("reset-dialog").showModal();
   $("cancel-reset").onclick = () => $("reset-dialog").close();
   $("confirm-reset").onclick = () => {

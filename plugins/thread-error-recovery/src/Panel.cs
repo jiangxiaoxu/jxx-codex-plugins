@@ -15,6 +15,7 @@ internal static class Panel
         using var output = Console.OpenStandardOutput();
         var gate = new Lock();
         Task operations = Task.CompletedTask;
+        var statistics = new Statistics(home);
         Task? startup = null, catalog = null;
         var launched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool negotiated = false, modern = false;
@@ -57,9 +58,9 @@ internal static class Panel
                 await prior;
                 try
                 {
-                    var state = await Service.RequestAsync(home, version, action == "resetStats" ? "status" : action, reply is null ? launched : null);
+                    var state = await Service.RequestAsync(home, version, action is "resetStats" or "backfill" ? "status" : action, reply is null ? launched : null);
                     if (reply is null) return;
-                    state["statistics"] = new Statistics(home).Snapshot(action == "resetStats");
+                    statistics.Populate(state, action);
                     reply["result"] = new JsonObject
                     {
                         ["content"] = new JsonArray(), ["structuredContent"] = state,
@@ -196,6 +197,7 @@ internal static class Panel
                 }
             }
             await Task.WhenAll(operations, catalog ?? Task.CompletedTask);
+            await statistics.Work;
             return 0;
         }
         catch (IOException) { return 1; }
@@ -216,7 +218,7 @@ internal static class Panel
             return input.GetPropertyCount() == 0 ? "status" : null;
         if (name != "recovery_control" || input.GetPropertyCount() != 1) return null;
         var action = String(input, "action");
-        return action is "start" or "stop" or "restart" or "resetStats" ? action : null;
+        return action is "start" or "stop" or "restart" or "resetStats" or "backfill" ? action : null;
     }
 
     private static JsonObject Error(JsonObject reply, int code, string message)
@@ -249,7 +251,7 @@ internal static class Panel
         if (control)
             properties["action"] = new JsonObject
             {
-                ["type"] = "string", ["enum"] = new JsonArray("start", "stop", "restart", "resetStats"),
+                ["type"] = "string", ["enum"] = new JsonArray("start", "stop", "restart", "resetStats", "backfill"),
             };
         return new JsonObject
         {
@@ -284,6 +286,6 @@ internal static class Panel
             ["mimeType"] = "image/png", ["sizes"] = new JsonArray("64x64"),
         });
         return new JsonArray(entry, Tool("recovery_status", "Check the recovery listener"),
-            Tool("recovery_control", "Control the recovery listener or reset statistics", control: true));
+            Tool("recovery_control", "Control the recovery listener, backfill history or reset statistics", control: true));
     }
 }

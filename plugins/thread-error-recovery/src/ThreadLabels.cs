@@ -7,7 +7,7 @@ namespace ThreadErrorRecovery;
 
 internal static class ThreadLabels
 {
-    private static string? Database(string home)
+    internal static string? Database(string home)
     {
         string file = Path.Combine(home, "config.toml");
         var config = File.Exists(file)

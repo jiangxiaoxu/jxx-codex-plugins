@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace ThreadErrorRecovery;
 
-internal sealed class Statistics(string home)
+internal sealed partial class Statistics(string home)
 {
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private readonly string path = DatabasePath(home, "statistics");
@@ -18,12 +18,23 @@ internal sealed class Statistics(string home)
             db.Open();
             using var version = db.CreateCommand();
             version.CommandText = "PRAGMA user_version";
-            if ((long)version.ExecuteScalar()! == 0)
+            if ((long)version.ExecuteScalar()! < 2)
             {
                 // The panel and listener can race on the very first open.
                 using var tx = db.BeginTransaction();
                 using var check = Command(tx, "PRAGMA user_version");
                 if ((long)check.ExecuteScalar()! == 0) Initialize(tx);
+                Execute(tx, """
+                    CREATE TABLE IF NOT EXISTS backfill(
+                        id INTEGER PRIMARY KEY CHECK(id=1), finished INTEGER, added INTEGER, duplicates INTEGER,
+                        skipped INTEGER, error TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS turn_aliases(
+                        thread TEXT NOT NULL, turn TEXT NOT NULL, canonical TEXT NOT NULL,
+                        PRIMARY KEY(thread,turn)
+                    ) WITHOUT ROWID;
+                    PRAGMA user_version=2;
+                    """);
                 tx.Commit();
             }
             return db;
@@ -44,22 +55,25 @@ internal sealed class Statistics(string home)
                 PRIMARY KEY(thread,turn)) WITHOUT ROWID;
             CREATE INDEX recent_turns ON turns(at);
             CREATE TABLE ignored(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-            PRAGMA user_version=1;
             """);
         Execute(tx, "INSERT INTO period VALUES($since,0)", ("$since", Now));
     }
 
-    private static void AddTurn(SqliteTransaction tx, string thread, string turn, long at)
+    private static bool AddTurn(SqliteTransaction tx, string thread, string turn, long at)
     {
-        if (Execute(tx, "INSERT OR IGNORE INTO turns VALUES($thread,$turn,$at)",
-            ("$thread", thread), ("$turn", turn), ("$at", at)) == 0) return;
+        if (Execute(tx, """
+            INSERT OR IGNORE INTO turns SELECT $thread,$turn,$at
+            WHERE NOT EXISTS(SELECT 1 FROM turn_aliases WHERE thread=$thread AND turn=$turn)
+            """,
+            ("$thread", thread), ("$turn", turn), ("$at", at)) == 0) return false;
         Execute(tx, """
             INSERT INTO threads(id,root,count,last_at) VALUES($thread,$thread,1,$at)
             ON CONFLICT(id) DO UPDATE SET count=count+1, last_at=max(last_at,$at)
             """, ("$thread", thread), ("$at", at));
+        return true;
     }
 
-    private static void Label(SqliteTransaction tx, string thread, JsonObject identity)
+    private static void Label(SqliteTransaction tx, string thread, JsonObject identity, bool history = false)
     {
         string Field(string key) => identity[key]?.GetValue<string>() ?? "";
         Execute(tx, """
@@ -67,8 +81,8 @@ internal sealed class Statistics(string home)
                 chat_name=coalesce(nullif($chat,''),chat_name),
                 name=coalesce(nullif($name,''),name),
                 agent_path=coalesce(nullif($path,''),agent_path)
-            WHERE id=$thread
-            """, ("$root", Field("rootId")), ("$kind", Field("kind")), ("$chat", Field("chatName")),
+            WHERE id=$thread AND (NOT $history OR kind='unknown')
+            """, ("$history", history), ("$root", Field("rootId")), ("$kind", Field("kind")), ("$chat", Field("chatName")),
             ("$name", Field("name")), ("$path", Field("agentPath")), ("$thread", thread));
     }
 
@@ -90,7 +104,7 @@ internal sealed class Statistics(string home)
         tx.Commit();
     }
 
-    internal JsonObject Snapshot(bool reset)
+    private JsonObject Snapshot(JsonObject state, bool reset)
     {
         try
         {
@@ -101,11 +115,15 @@ internal sealed class Statistics(string home)
                     DELETE FROM ignored WHERE expires <= $now;
                     INSERT OR REPLACE INTO ignored SELECT thread || '/' || turn, at + 300000
                         FROM turns WHERE at > $now - 300000;
+                    DELETE FROM backfill;
+                    DELETE FROM turn_aliases;
                     DELETE FROM turns;
                     DELETE FROM threads;
                     UPDATE period SET since=$now, reset=1;
                     """, ("$now", Now));
-            using var since = Command(tx, "SELECT since FROM period");
+            ReadResult(tx, state);
+            // Do not move the live listener reset boundary when importing older turns.
+            using var since = Command(tx, "SELECT min(since,coalesce((SELECT min(at) FROM turns),since)) FROM period");
             var rows = new JsonArray();
             var result = new JsonObject
             {
