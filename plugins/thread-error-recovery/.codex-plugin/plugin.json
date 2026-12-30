@@ -1,6 +1,6 @@
 {
   "name": "thread-error-recovery",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "mcpServers": "./.mcp.json",
   "description": "Recover and resume main Codex threads after errors.",
   "author": { "name": "jiangxiaoxu" },

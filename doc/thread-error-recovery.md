@@ -4,6 +4,16 @@ Install **Thread Memory** first. On Windows x64, open **Thread Error Recovery** 
 
 **Stop** pauses automatic startup for this Codex home and Windows session. **Start** clears the pause. **Restart** replaces the running listener. Closing the panel leaves the listener running. The activity list is held in memory and starts over with a new listener.
 
+## Error statistics
+
+The panel counts distinct failed turns with the `cyberPolicy` error observed by the listener. The total includes main threads, subagents and any threads whose identity could not be verified. These counts measure errors, even when the listener skips recovery. Only eligible main threads can be recovered. Repeated notifications for the same thread and turn count once.
+
+Select a chat to see each thread’s name, count and last error time. The listener uses thread titles and agent nicknames, follows parent links for nested agents and falls back to identifiers when metadata is unavailable. Names reflect the last available lookup. A chat can show zero main-thread errors when only a subagent failed.
+
+**Reset statistics** asks for confirmation and clears counts for all chats, even while stopped. It leaves the activity list, listener settings and pending recovery checks intact. Counts survive listener restarts. There is no historical backfill.
+
+[Statistics.cs](../plugins/thread-error-recovery/src/Statistics.cs) stores thread and turn IDs, names and timestamps in `statistics-<session>.json` beside the watcher state. Recent turn IDs remain excluded for five minutes after observation to suppress duplicate notifications across a reset. [WatcherStatistics.cs](../plugins/thread-error-recovery/src/WatcherStatistics.cs) resolves display names and chat membership from the app server.
+
 ## Startup and recovery
 
 The bundled Windows x64 executable has two modes. Desktop starts the stdio MCP host. The host requests one independent `--daemon` listener per Codex home and Windows session. No system service, scheduled task or logon entry is installed. Use [Windows process diagnostics](codex-mcp-apps.md#diagnose-process-growth-on-windows) to distinguish the two roles.

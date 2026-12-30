@@ -25,7 +25,7 @@
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
     body, h1, h2, p, dl, dd, ol { margin: 0; }
-    main { max-width: 880px; margin: auto; padding: clamp(14px, 4vw, 32px); }
+    main { max-width: 1120px; margin: auto; padding: clamp(12px, 2.5vw, 26px); }
     header, .row, .actions, button, #status { display: flex; align-items: center; gap: 8px; }
     .row, .actions { flex-wrap: wrap; }
     header, .row { justify-content: space-between; }
@@ -42,8 +42,8 @@
     svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     #refresh { border-color: transparent; padding: 8px; }
     #refresh svg { width: 18px; height: 18px; }
-    #listener { margin: 18px 0 26px; padding: clamp(14px, 3vw, 22px); background: var(--surface); border-radius: 14px; }
-    #status { font-size: 1.22rem; font-weight: 600; letter-spacing: -.015em; gap: 10px; }
+    #listener { margin: 8px 0 18px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+    #status { gap: 10px; }
     #status::before, li::before {
       content: ""; display: block; border-radius: 50%; background: var(--tone, var(--muted));
       width: 9px; height: 9px; flex: none;
@@ -53,11 +53,37 @@
     [data-state="connecting"], [data-state="disconnected"], [data-state="starting"] { --tone: var(--warning); }
     [data-state="error"] { --tone: var(--danger); }
     p, dt, time, code, #updated { color: var(--muted); font-size: .92rem; }
-    #message { margin-top: 7px; }
-    #error { color: var(--danger); margin-top: 12px; }
-    dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+    #message:empty { display: none; }
+    #error, #stats-error, #confirm-reset { color: var(--danger); }
+    #metadata { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
+    #metadata span { white-space: nowrap; }
+    #statistics { margin-bottom: 24px; }
+    dl { display: flex; background: var(--surface); margin: 12px 0; padding: 12px 0; border-radius: 10px; }
+    dl div { flex: 1; padding: 0 12px; }
+    dl div + div { border-left: 1px solid var(--line); }
     dd, time, #updated { font-variant-numeric: tabular-nums; }
-    dd { margin-top: 3px; font-weight: 500; }
+    dd { font-size: 1.5rem; font-weight: 600; }
+    .workspace { display: grid; grid-template-columns: 34% 1fr; border: 1px solid var(--line); border-radius: 11px; }
+    .workspace > * { min-width: 0; }
+    nav { border-right: 1px solid var(--line); }
+    h3 { font-size: 1rem; margin: 0; padding: 12px; border-bottom: 1px solid var(--line); }
+    #chats, #threads { max-height: clamp(175px, 40vh, 520px); overflow: auto; padding: 6px; }
+    #chats button, .thread { width: 100%; padding: 9px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; border: none; text-align: left; }
+    #chats button[aria-current] { background: var(--color-background-info, color-mix(in srgb, var(--ink) 12%, transparent)); }
+    .thread + .thread { border-top: 1px solid var(--line); }
+    .thread p { grid-column: 1 / -1; }
+    .count { font-weight: 600; font-variant-numeric: tabular-nums; }
+    dialog { max-width: min(92vw, 370px); color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+    dialog::backdrop { background: #0005; }
+    dialog p { margin: 10px 0 18px; }
+    dialog .actions { justify-content: flex-end; }
+    @media (max-width: 560px) {
+      .workspace { grid-template-columns: 1fr; }
+      nav { border: none; border-bottom: 1px solid var(--line); }
+      #chats { max-height: 160px; }
+      dl div { padding: 0 7px; }
+      dt { font-size: .83rem; }
+    }
     ol { list-style: none; padding: 0; }
     li { display: grid; grid-template-columns: 8px 1fr; gap: 12px; padding: 14px 0; }
     li + li { border-top: 1px solid var(--line); }
@@ -67,7 +93,6 @@
     code { display: block; font-size: .84rem; margin-top: 5px; user-select: all; }
     #empty { padding: 18px 0; }
     @media (max-width: 440px) {
-      #listener > .row { flex-direction: column; align-items: start; gap: 12px; }
       h1 { font-size: 1.18rem; }
     }
   </style>
@@ -91,11 +116,38 @@
     </div>
     <p id="message"></p>
     <p id="error" role="alert" hidden></p>
-    <dl>
-      <div><dt>PID</dt><dd id="pid">—</dd></div>
-      <div><dt>Version</dt><dd id="version">—</dd></div>
-      <div><dt>Uptime</dt><dd id="uptime">—</dd></div>
+    <p id="metadata">
+      <span>PID <span id="pid">—</span></span>
+      <span>Version <span id="version">—</span></span>
+      <span>Uptime <span id="uptime">—</span></span>
+    </p>
+  </section>
+  <section id="statistics" aria-labelledby="stats-heading">
+    <div class="row">
+      <div>
+        <h2 id="stats-heading">Cyber policy errors</h2>
+        <p id="since"></p>
+      </div>
+      <div class="actions"><button id="resetStats" hidden>Reset statistics</button></div>
+    </div>
+    <p id="stats-error" role="alert" hidden></p>
+    <dl id="totals">
+      <div><dt>Total</dt><dd id="total">—</dd></div>
+      <div><dt>Main threads</dt><dd id="main">—</dd></div>
+      <div><dt>Subagents</dt><dd id="subagent">—</dd></div>
+      <div id="unclassified" hidden><dt>Unknown</dt><dd id="unknown">—</dd></div>
     </dl>
+    <p id="no-errors" hidden>No failed turns recorded.</p>
+    <div id="breakdown" class="workspace" hidden>
+      <nav aria-labelledby="chats-heading">
+        <h3 id="chats-heading">Chats</h3>
+        <div id="chats"></div>
+      </nav>
+      <section aria-labelledby="selected-chat">
+        <h3 id="selected-chat"></h3>
+        <div id="threads"></div>
+      </section>
+    </div>
   </section>
   <section aria-labelledby="activity">
     <div class="row"><h2 id="activity">Recent activity</h2><span id="updated"></span></div>
@@ -103,6 +155,14 @@
     <p id="empty" hidden>No events in this session.</p>
   </section>
 </main>
+<dialog id="reset-dialog" aria-labelledby="reset-heading">
+  <h2 id="reset-heading">Reset statistics for all chats?</h2>
+  <p>This permanently clears the error counts for every thread. Recent activity and listener settings stay unchanged.</p>
+  <div class="actions">
+    <button id="cancel-reset" autofocus>Cancel</button>
+    <button id="confirm-reset">Reset statistics</button>
+  </div>
+</dialog>
 <script>
   "use strict";
   const $ = id => document.getElementById(id);
@@ -208,10 +268,75 @@
     }
   }
 
+  let selectedChat, lastStatistics;
+  function showChat(chat) {
+    if (selectedChat !== chat.id) $("threads").scrollTop = 0;
+    selectedChat = chat.id;
+    $("chats").querySelector("[aria-current]")?.removeAttribute("aria-current");
+    chat.button.setAttribute("aria-current", "true");
+    $("selected-chat").textContent = chat.name;
+    $("selected-chat").title = chat.id;
+    $("threads").replaceChildren();
+    const kinds = {main: "Main thread", subagent: "Subagent", unknown: "Unknown"};
+    for (const item of chat.rows) {
+      const row = append($("threads"), "div", "");
+      row.className = "thread";
+      append(row, "strong", item.name || item.threadId).title = item.threadId;
+      append(row, "span", item.count.toLocaleString()).className = "count";
+      const last = item.lastAt ? " · Last error " + new Date(item.lastAt).toLocaleString() : "";
+      append(row, "p", kinds[item.kind] + last);
+    }
+  }
+
+  function statistics(stats) {
+    const key = JSON.stringify(stats ?? null);
+    if (key === lastStatistics) return;
+    lastStatistics = key;
+    $("stats-error").textContent = stats?.error || "";
+    $("stats-error").hidden = !stats?.error;
+    $("since").textContent = stats?.since ? "Since " + new Date(stats.since).toLocaleString() : "";
+    $("resetStats").hidden = !stats || !!stats.error;
+    $("unclassified").hidden = !stats?.unknown;
+    for (const id of ["total", "main", "subagent", "unknown"])
+      $(id).textContent = stats?.[id]?.toLocaleString() ?? "—";
+    const chats = new Map();
+    for (const item of stats?.rows ?? []) {
+      const id = item.rootId || item.threadId;
+      if (!chats.has(id)) chats.set(id, {id, rows: [], count: 0});
+      const chat = chats.get(id);
+      chat.name ||= item.chatName || (item.kind === "main" && item.name);
+      chat.count += item.count;
+      if (item.kind === "main") chat.rows.unshift(item);
+      else chat.rows.push(item);
+    }
+    $("breakdown").hidden = !chats.size;
+    $("no-errors").hidden = stats?.total !== 0 || !!stats.error;
+    const focusedChat = document.activeElement?.dataset.chat;
+    $("chats").replaceChildren();
+    if (!chats.size) {
+      selectedChat = undefined;
+      $("threads").replaceChildren();
+      $("selected-chat").textContent = $("selected-chat").title = "";
+      return;
+    }
+    for (const chat of chats.values()) {
+      chat.name ||= chat.id;
+      if (!chat.rows.some(item => item.threadId === chat.id) && chat.rows.some(item => item.kind === "subagent"))
+        chat.rows.unshift({kind: "main", name: chat.name, threadId: chat.id, count: 0});
+      const button = chat.button = append($("chats"), "button", "");
+      button.dataset.chat = button.title = chat.id;
+      append(button, "span", chat.name);
+      append(button, "span", chat.count.toLocaleString()).className = "count";
+      button.onclick = () => showChat(chat);
+    }
+    showChat(chats.get(selectedChat) ?? chats.values().next().value);
+    chats.get(focusedChat)?.button.focus({preventScroll: true});
+  }
+
   function render(state) {
     $("status").dataset.state = state.status;
     $("status").textContent = labels[state.status] ?? state.status;
-    $("message").textContent = state.status === "listening" ? "Watching for errors in main Codex threads."
+    $("message").textContent = state.status === "listening" ? "Automatic recovery applies to main threads only."
       : state.status === "connecting" ? "Connecting to the local Codex server."
       : state.message || "";
     $("start").hidden = !!state.pid;
@@ -220,6 +345,7 @@
     $("version").textContent = state.version || "—";
     startedAt = state.startedAt;
     uptime();
+    statistics(state.statistics);
     historyRows(state.history ?? []);
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   }
@@ -233,8 +359,10 @@
     clearTimeout(poll);
     $("refresh").disabled = true;
     if (action) {
-      $("status").textContent = {start: "Starting…", stop: "Stopping…", restart: "Restarting…"}[action];
-      $("message").textContent = "";
+      if (action !== "resetStats") {
+        $("status").textContent = {start: "Starting…", stop: "Stopping…", restart: "Restarting…"}[action];
+        $("message").textContent = "";
+      }
       for (const button of document.querySelectorAll(".actions button")) button.disabled = true;
     }
     try {
@@ -265,6 +393,7 @@
       if (closed || current !== revision) return;
       $("error").textContent = error.message;
       $("error").hidden = false;
+      statistics(null);
       $("status").textContent = "Status unavailable";
       $("status").dataset.state = "error";
       $("message").textContent = "";
@@ -281,6 +410,12 @@
   }
 
   for (const action of ["start", "stop", "restart"]) $(action).onclick = () => refresh(action);
+  $("resetStats").onclick = () => $("reset-dialog").showModal();
+  $("cancel-reset").onclick = () => $("reset-dialog").close();
+  $("confirm-reset").onclick = () => {
+    $("reset-dialog").close();
+    refresh("resetStats");
+  };
   $("refresh").onclick = () => refresh();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(poll);

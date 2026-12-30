@@ -154,7 +154,8 @@ class Scenarios(Harness):
             method, params = request["method"], request["params"]
             case = threads[params["threadId"]]
             if method == "thread/read":
-                result = {"thread": case.thread(final.id)}
+                # Parent metadata lookups must not trip the final notification barrier.
+                result = {"thread": case.thread(success.id)}
                 if case.name == "busy_after" and case.compacted:
                     busy_since = busy_since or time.monotonic()
                     self.assertLess(time.monotonic() - busy_since, 5.5, "Idle deadline kept sliding")

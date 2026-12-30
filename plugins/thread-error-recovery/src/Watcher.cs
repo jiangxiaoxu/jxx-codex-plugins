@@ -19,6 +19,7 @@ internal sealed partial class Watcher
         this.home = home;
         this.report = report;
         path = StatePath(home);
+        statistics = new Statistics(home);
     }
 
     internal async Task RunAsync(CancellationToken stop, WatcherConnection? prepared = null)
@@ -103,6 +104,8 @@ internal sealed partial class Watcher
         if (method == "thread/status/changed" && Text((args["status"] as JsonObject)?["type"]) == "systemError" ||
             method == "turn/completed" && args["turn"] is JsonObject turn && IsFailure(turn))
         {
+            if (method == "turn/completed" && Text(args["turn"]?["id"]) is { Length: > 0 } id)
+                Count(thread, id, completedAt: Number(args["turn"]?["completedAt"]));
             Schedule(thread, started);
             Save();
         }
@@ -156,8 +159,12 @@ internal sealed partial class Watcher
 
     private static async Task<string?> MainStatusAsync(WatcherConnection server, string thread, CancellationToken stop)
     {
-        var result = await server.RequestAsync("thread/read", new JsonObject { ["threadId"] = thread }, stop);
-        if (result["thread"] is not JsonObject info || Text(info["id"]) != thread ||
+        return MainStatus(await ReadThreadAsync(server, thread, stop));
+    }
+
+    private static string? MainStatus(JsonObject? info)
+    {
+        if (info is null ||
             Text(info["source"]) is not ("cli" or "vscode" or "appServer") ||
             info["threadSource"] is not null && Text(info["threadSource"]) != "user" ||
             Flag(info["ephemeral"]) != false || info["parentThreadId"] is not null ||
@@ -187,13 +194,30 @@ internal sealed partial class Watcher
 
     private async Task<Check?> CheckFailureAsync(WatcherConnection server, string thread, Check check, CancellationToken stop)
     {
-        if (await MainStatusAsync(server, thread, stop) is not ("systemError" or "idle"))
+        var info = await ReadThreadAsync(server, thread, stop);
+        bool eligible = MainStatus(info) is "systemError" or "idle";
+        bool agent = info != null && IsAgent(info);
+        if (!eligible && !agent)
+        {
+            if (info != null && Text(info["source"]) is "cli" or "vscode" or "appServer" &&
+                info["attachedToThreadId"] == null && (info["threadSource"] == null || Text(info["threadSource"]) == "user"))
+                Count(thread, null, MainIdentity(thread, info));
             return Skip(thread, "The thread is busy or ineligible for recovery.");
+        }
+
+        // A status signal alone does not identify the failure. Read only the
+        // terminal metadata for subagents and never enter recovery for them.
+        var identity = agent ? await AgentIdentityAsync(server, thread, info!, stop) : MainIdentity(thread, info!);
+        Count(thread, null, identity);
+        var turns = await LatestAsync(server, thread, agent ? "notLoaded" : "summary", stop);
+        if (turns.Length > 0 && Text(turns[0]["id"]) is { Length: > 0 } id && Matches(turns[0], id, check.Since))
+            Count(thread, id, identity, Number(turns[0]["completedAt"]), check.Deadline - FailureMs);
 
         // The notification can precede persistence of the terminal turn.
-        var turns = await LatestAsync(server, thread, "summary", stop);
         if (turns.Length == 0 || turns[0]["completedAt"] is null)
             return check.Retry(500);
+        if (!eligible)
+            return Skip(thread, "Subagent errors are counted only.");
         var failed = turns[0];
         if (Text(failed["id"]) is not { Length: > 0 } failure || handled.Contains((thread, failure)) ||
             !Matches(failed, failure, check.Since) || !HasUserRequest(failed))
