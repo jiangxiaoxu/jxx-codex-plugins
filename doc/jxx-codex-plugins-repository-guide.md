@@ -22,6 +22,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Plugin identity, metadata, or marketplace inventory | Plugin manifest, `.agents/plugins/marketplace.json`, root README, and repository inventory. |
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
 | MCP connection sharing, startup work or increasing process counts | [Shared stdio connections](codex-mcp-apps.md#share-local-stdio-connections) and [Windows process diagnostics](codex-mcp-apps.md#diagnose-process-growth-on-windows). |
+| Windows plugin updates and directory locks | [Working directories and the live directory move check](codex-mcp-apps.md#keep-plugin-directories-movable-on-windows) for MCP hosts and background listeners. |
 | `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
 | Thread error statistics and main thread recovery | [Thread Error Recovery](thread-error-recovery.md) uses `src/Panel.cs` and `panel/` for Desktop, `src/Statistics*.cs` for SQLite counts and import, `src/History*.cs` for manual history scans, `src/ThreadLabels.cs` for name and path lookup, `src/Service*.cs` for the listener lifecycle, and `src/Watcher*.cs` for app-server communication, turn checks and state. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |

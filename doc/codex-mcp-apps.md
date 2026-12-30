@@ -51,6 +51,16 @@ Discovery can happen without a user opening the panel. A subsequent chat can reu
 - **One-time checks.** [Thread Memory](thread-memory.md#hook-approval-and-updates) schedules one automatic hook check per process under either handshake. Only the first catalog response waits for the check, for at most two seconds. Keep pings and reads responsive. Scope manual confirmations to individual, expiring review IDs and revalidate the target before writing.
 - **Continuous work.** [Thread Error Recovery](thread-error-recovery.md#startup-and-recovery) uses one independent listener per Codex home and Windows session. A short-lived stdio job can end with its descendants on Windows. Test job teardown, reconnection, version handoff and manual stop separately from panel rendering. Repeated discovery must respect a manual stop.
 
+## Keep plugin directories movable on Windows
+
+Codex can refresh every installed plugin from a Git marketplace when just one plugin changes. A same-version refresh moves the entire plugin directory aside before installing its replacement. Windows can reject that move with `failed to detach plugin cache entry` and `os error 5` if a process still uses a directory inside the package as its working directory.
+
+Resolve `CODEX_HOME` to an absolute path at startup, using the user's `.codex` directory when the variable is unset. Create the directory if needed and switch to it before serving requests. Start long-lived child processes there too. A relative launch command with `"cwd": "."` in `.mcp.json` can still locate the executable. Resolve packaged assets relative to the executable, for example with `AppContext.BaseDirectory` in .NET. Close file and directory handles after use.
+
+Test a copy under a temporary Codex home with the same `<marketplace>/<plugin>/<version>` layout and launch settings. After the handshake, keep the panel and any listener running. Move the version directory to a separate location and restore it, then do the same with the entire plugin directory. Check that the original connection still serves requests after restoration. A running executable may remain locked against deletion even when both moves succeed.
+
+See the [Thread Memory panel test](../plugins/thread-memory/tests/verify-panel.cs) and the [Thread Error Recovery listener launcher](../plugins/thread-error-recovery/src/ServiceLauncher.cs).
+
 ## Diagnose process growth on Windows
 
 Run this read-only PowerShell check before and after an update and again after several chats. Compare the executable path, parent PID and creation time. The path identifies the running package even if several versions remain in the cache.

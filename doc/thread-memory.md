@@ -144,6 +144,8 @@ Each manual review has its own single-use ID, so opening another panel on the sa
 
 **Update** immediately requests a refresh of the configured `jxx-codex-plugins` Git marketplace. Codex can refresh every configured plugin from that marketplace, including plugins whose versions did not change. The version beside the panel title identifies the running panel. Reopen the panel after a new version installs. If the refresh interrupts the connection, reopen the panel to check its version and hook status.
 
+The [panel](../plugins/thread-memory/panel/Program.cs) switches its working directory to `CODEX_HOME` before the MCP handshake. It locates its HTML and icon relative to the executable. The [panel test](../plugins/thread-memory/tests/verify-panel.cs) moves and restores both the version directory and the plugin root while the connection stays open. See [Windows directory handling](codex-mcp-apps.md#keep-plugin-directories-movable-on-windows).
+
 The app-only tools `handoff_hook` and `handoff_update` use the running local Codex app server at `$CODEX_HOME/app-server-control/app-server-control.sock`. Approval uses `hooks/list`, an edit scoped to this hook through `config/batchWrite` with reload requested, and a fresh status check. Updates use `marketplace/upgrade` with an explicit marketplace name. The panel never starts its own daemon. If this connection is unavailable, use Codex **Settings > Hooks** or **Plugins**. Local note browsing works independently.
 
 ## Progressive reads

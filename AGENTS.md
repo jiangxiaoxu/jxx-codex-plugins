@@ -20,6 +20,8 @@
 
 ## Plugin 发布与客户端更新
 
+- 常驻进程(包括 MCP 面板和后台服务)启动时须将工作目录切到解析为绝对路径的 `CODEX_HOME`. 从程序所在目录定位包内资源,不得长期占用版本目录或 plugin 根目录.
+- 新增或调整常驻进程时,用隔离的插件副本验证进程运行期间能分别移走并还原版本目录和整个 plugin 根目录,还原后原连接仍可用. 参见 [Windows 目录占用检查](doc/codex-mcp-apps.md#keep-plugin-directories-movable-on-windows).
 - 不得为了测试或开发迭代使用 cachebuster,`codex plugin add`,reinstall,修改 marketplace 配置或要求 Codex 立即加载本地 plugin.
 - Plugin 更新只能通过递增正式版本,同步更新发布元数据,发布并推送后由客户端的正常自动更新行为取得.
 - 未发布版本的验证仅限仓库内构建,测试,打包和其他不要求客户端加载 plugin 的检查.

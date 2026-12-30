@@ -73,8 +73,12 @@ internal static class Program
     public static int Main()
     {
         var home = Environment.GetEnvironmentVariable("CODEX_HOME");
-        if (string.IsNullOrEmpty(home))
+        if (string.IsNullOrWhiteSpace(home))
             home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+
+        // Windows blocks cache directory moves while the panel uses the plugin version as its working directory.
+        home = Directory.CreateDirectory(home).FullName;
+        Directory.SetCurrentDirectory(home);
 
         SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
         using var input = new BufferedStream(Console.OpenStandardInput());

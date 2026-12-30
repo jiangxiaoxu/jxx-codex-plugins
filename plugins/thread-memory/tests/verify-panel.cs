@@ -116,7 +116,9 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
 
     Directory.CreateDirectory(home);
     string assets = Path.Combine(plugin, "panel", "assets");
-    string stagedPlugin = Path.Combine(home, "panel-package");
+    string version = root.GetProperty("version").GetString()!;
+    string stagedRoot = Path.Combine(home, "plugins", "cache", "jxx-codex-plugins", "thread-memory");
+    string stagedPlugin = Path.Combine(stagedRoot, version);
     string stagedPanel = Path.GetFullPath(command!, stagedPlugin);
     Directory.CreateDirectory(Path.GetDirectoryName(stagedPanel)!);
     string stagedAssets = Directory.CreateDirectory(Path.Combine(stagedPlugin, "panel", "assets")).FullName;
@@ -131,10 +133,17 @@ static async Task VerifyPanel(string home, string panel, string cli, string plug
         && initialize.GetProperty("capabilities").TryGetProperty("resources", out _), "MCP initialization returned invalid capabilities.");
     await mcp.Notify("notifications/initialized");
 
+    // Neither the active version nor the whole plugin root may be pinned by the running panel.
+    string backup = Path.Combine(home, "backup");
+    foreach (var directory in new[] { stagedPlugin, stagedRoot })
+    {
+        Directory.Move(directory, backup);
+        Directory.Move(backup, directory);
+    }
+
     const string uri = "ui://thread-memory/notes";
     var resource = (await mcp.Request("resources/read", new { uri })).GetProperty("contents")[0];
     string? resourceHtml = resource.GetProperty("text").GetString();
-    string? version = root.GetProperty("version").GetString();
     string versionBadge = $" <span id=\"plugin-version\" class=\"meta\">v{WebUtility.HtmlEncode(version)}</span>";
     string packagedHtml = File.ReadAllText(Path.Combine(assets, "handoffs.html"));
     Check(resource.GetProperty("mimeType").GetString() == "text/html;profile=mcp-app"
