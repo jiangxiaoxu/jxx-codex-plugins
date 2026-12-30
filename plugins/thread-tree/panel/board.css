@@ -72,9 +72,18 @@
   overflow-wrap: anywhere;
 }
 #board-view .board-meta time {
-  margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
 }
+#board-view .show-relations {
+  margin-inline-start: auto;
+  padding: 2px 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+}
+#board-view .show-relations:hover { background: var(--hover); }
+#board-view .context-label { color: var(--muted); font-weight: 600; }
 #board-view .board-text {
   margin-top: 6px;
   max-width: 90ch;
@@ -137,5 +146,54 @@
 #board-view .agent-modes button { padding: 6px 8px; border-color: transparent; }
 #board-view .agent-modes button[aria-pressed=true] { background: var(--tint); color: var(--accent); }
 #board-view .agent-filters select { max-width: 100%; flex: 1 1 150px; font-size: 13px; }
-#board-view .receipt { color: var(--ink); }
+#board-view .receipt, #board-view .recipient-list {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#board-view .receipt { color: #bed4ff; }
 #board-view #retry-inbox { margin: 12px var(--gap); }
+#relations { width: min(690px, 95vw); max-height: 88dvh; }
+#relations[open] { display: flex; flex-direction: column; }
+.relation-body { margin-top: 12px; overflow: auto; overscroll-behavior: contain; }
+.relation-body p { font-size: 13px; color: var(--muted); line-height: 1.6; }
+#relation-topic {
+  color: var(--ink);
+  background: var(--panel);
+  padding: 10px 12px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 8em;
+  overflow-y: auto;
+}
+#relations dl { grid-template-columns: minmax(110px, 28%) 1fr; gap: 0; margin-block: 12px; }
+#relations :is(dt, dd) { padding: 8px 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+#relations dd { max-height: 10em; overflow-y: auto; }
+#relations dd div + div { margin-top: 5px; }
+#relations dd button {
+  color: var(--accent);
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: 13px/1.5 var(--mono);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+#relations dd button:hover { text-decoration: underline; }
+#relation-timeline { margin-top: 12px; color: var(--accent); }
+@media (max-width: 540px) {
+  #board-view .agent-modes { gap: 2px; }
+  #board-view .agent-modes button { padding: 5px; font-size: 12px; }
+  #board-view .agent-filters { gap: 4px; }
+  #board-view .board-summary { padding-block: 5px; }
+  #relations { padding: 12px; }
+  #relations dl { display: block; }
+  #relations dt { border: none; padding-bottom: 0; }
+  #relations dd { padding-top: 3px; }
+}
+@media (max-height: 640px) {
+  #board-view { overflow-y: auto; }
+  #board-view .board-feed { flex: 1 0 155px; }
+}

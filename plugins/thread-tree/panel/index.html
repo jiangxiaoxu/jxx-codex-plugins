@@ -59,10 +59,11 @@
           <div id="trail" hidden></div>
           <div class="overview">
             <div id="tree-summary" role="status"></div>
-            <span data-zh="发言">Posts</span>
-            <span data-zh="订阅">Following</span>
+            <span data-zh="发言">Sent</span>
+            <span data-zh="当前订阅">Subscriptions</span>
             <span data-zh="创建时间">Created</span>
           </div>
+          <p id="tree-notice" hidden></p>
           <div id="tree-scroll">
             <ul id="tree"></ul>
             <p id="tree-empty" class="empty" hidden></p>
@@ -79,6 +80,35 @@
     </section>
   </div>
 </main>
+<dialog id="filter-guide" aria-labelledby="guide-title">
+  <div class="heading">
+    <h2 id="guide-title" data-zh="筛选说明">Filter guide</h2>
+    <button id="guide-language"></button>
+    <button id="close-guide" data-zh="关闭">Close</button>
+  </div>
+  <dl id="guide-content"></dl>
+</dialog>
+<dialog id="relations" aria-labelledby="relation-title">
+  <div class="heading">
+    <h2 id="relation-title" data-zh="消息关系">Message details</h2>
+    <button id="close-relations" data-zh="关闭">Close</button>
+  </div>
+  <div class="relation-body">
+    <p id="relation-topic"></p>
+    <dl>
+      <dt data-zh="发言人">Sent by</dt><dd id="relation-sent"></dd>
+      <dt id="relation-reply-label" data-zh="回复的主帖">Reply to</dt><dd id="relation-reply"></dd>
+      <dt data-zh="发件人点名">Named by sender</dt><dd id="relation-named"></dd>
+      <dt data-zh="收到通知">Notification delivered to</dt><dd id="relation-delivered"></dd>
+      <dt data-zh="用工具取回">Retrieved by</dt><dd id="relation-read"></dd>
+      <dt id="relation-target"></dt><dd id="relation-followers"></dd>
+      <dt id="other-target"></dt><dd id="other-followers"></dd>
+    </dl>
+    <p id="relation-coverage"></p>
+    <p data-zh="点名和订阅都不能证明送达。工具取回可能只有预览，无法确认是否读完。">A mention or subscription alone cannot prove delivery. A tool may return just a preview. Read status is unknown.</p>
+    <button id="relation-timeline" data-zh="去时间线读取更多节点">Open timeline to load more agents</button>
+  </div>
+</dialog>
 <dialog id="levels" aria-labelledby="levels-title">
   <div class="heading">
     <h2 id="levels-title" data-zh="Board 分层统计">Board activity by level</h2>
@@ -108,9 +138,11 @@
   </div>
   <dl id="metadata"></dl>
   <div id="node-actions">
-    <button id="view-posts" data-zh="发言">Posts</button>
-    <button id="view-subscriptions" data-zh="当前订阅">Following</button>
-    <button id="view-inbox" data-zh="收到的通知">Notifications</button>
+    <button id="locate-parent" data-zh="定位上级" hidden>Locate parent</button>
+    <button id="view-posts"></button>
+    <button id="view-subscriptions"></button>
+    <button id="view-inbox"></button>
+    <button id="view-read"></button>
     <button id="view-timeline" data-zh="时间线">Timeline</button>
   </div>
   <div class="copy">

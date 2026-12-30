@@ -1,6 +1,6 @@
 {
   "name": "thread-tree",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpServers": "./.mcp.json",
   "description": "Explore unarchived Codex threads and the subagents they spawned.",
   "author": { "name": "jiangxiaoxu" },

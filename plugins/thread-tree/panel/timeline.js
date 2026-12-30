@@ -1,23 +1,20 @@
-function createTimeline(container, t, locate, loadActivity) {
+function createTimeline(container, t, locate, loadActivity, help) {
   function el(tag, id = "", text = "") {
     const item = document.createElement(tag);
     if (id) item.id = id;
     item.textContent = text;
     return item;
   }
-  const labels = {
-    channel: t("Created channel", "创建频道"), post: t("Post", "发言"), reply: t("Reply", "回复"),
-    subscribe: t("Subscribe", "订阅"), unsubscribe: t("Unsubscribe", "取消订阅"),
-    notice: t("Notification", "收到通知"), mention: t("Named notification", "点名通知"),
-    unconfirmed: t("Unconfirmed request", "未确认请求"),
-  };
+  const entries = help.timeline;
   const tools = el("div", "timeline-tools");
   const agent = el("select", "timeline-agent");
   agent.setAttribute("aria-label", t("Agent", "节点"));
   const kind = el("select", "timeline-kind");
   kind.setAttribute("aria-label", t("Event type", "事件类型"));
-  kind.add(new Option(t("All events", "全部事件"), ""));
-  for (const [key, label] of Object.entries(labels)) kind.add(new Option(label, key));
+  kind.add(new Option(entries.all.label, ""));
+  const historyKinds = ["subscribe", "unsubscribe", "notice", "mention", "read", "unconfirmed"];
+  for (const key of ["channel", "post", "reply", ...historyKinds])
+    kind.add(new Option(entries[key].label, key));
   const search = el("input", "timeline-search");
   search.type = "search";
   search.maxLength = 256;
@@ -36,19 +33,23 @@ function createTimeline(container, t, locate, loadActivity) {
   const current = el("details", "timeline-current");
   const legend = el("summary");
   current.append(legend, el("p", "", t(
-    "Current subscriptions include automatic ones. The timeline uses recorded results for subscription actions. Notifications link previews to full Board messages. Named recipients may also be subscribed. Delivery does not establish that a message was read.",
-    "当前订阅包含自动订阅。订阅和退订时间取自操作结果记录。通知预览对应的 Board 全文显示在下方，被点名者也可能同时订阅。收到通知不代表已读。")));
+    "Only the agent filter applies here. Subscriptions may be automatic. The snapshot has no dates for these states.",
+    "这里只按节点筛选，不受事件类型和搜索影响。当前订阅包含自动订阅，快照没有记录这些状态的生效时间。")));
   const states = el("div", "timeline-states");
   const bar = el("div", "timeline-bar");
   const summary = el("span", "timeline-summary");
   const order = el("button", "timeline-order");
   const list = el("div", "timeline-list");
+  const empty = el("p");
+  empty.className = "empty";
   bar.append(summary, order);
   feed.append(actions, current, bar, list);
-  container.append(tools, feed);
+  const eventKey = () => kind.value || "all";
+  const hint = help.hints("timeline", entries, eventKey, [[agent, "agent"], [kind, eventKey]]);
+  container.append(tools, hint.box, feed);
 
   let data, run, error, events, posts;
-  let newest = true, unmatched = 0;
+  let newest = true, unmatched, unmatchedReads;
   const failed = new Set();
   const date = new Intl.DateTimeFormat(t("en", "zh-CN"), {dateStyle: "short", timeStyle: "medium", hour12: false});
 
@@ -87,26 +88,37 @@ function createTimeline(container, t, locate, loadActivity) {
 
   function person(nodeId, path) {
     if (!nodeId) return el("span", "", path || t("Unknown agent", "节点未知"));
-    const button = el("button", "", path);
+    const button = el("button", "", data.nodes.get(nodeId).titleForBoard);
     button.className = "timeline-locate";
+    button.classList.toggle("selected", agent.value === nodeId);
     button.title = t("Locate in agent tree", "在派发树中定位") + " · " + nodeId;
     button.onclick = () => locate(nodeId);
     return button;
   }
 
-  function topic(id) {
-    const title = posts.get(id)?.text;
-    const line = el("small", "", t("Discussion · ", "讨论 · ") + (title ? title.slice(0, 90) +
-      (title.length > 90 ? "…" : "") : id));
+  function topic(id, includeAuthor = false) {
+    const head = posts.get(id);
+    const title = head?.text.replace(/\s+/g, " ").trim();
+    const line = el("small", "", t("Original post · ", "主帖 · "));
+    if (includeAuthor && head) line.append(person(head.nodeId, head.author), " · ");
+    line.append(title ? title.slice(0, 90) + (title.length > 90 ? "…" : "") : id);
     line.title = id;
     return line;
+  }
+
+  function scope(channel, threadId) {
+    if (!threadId) return t("new posts in #" + channel, "#" + channel + " 的新主帖");
+    const name = channel || posts.get(threadId)?.channel;
+    return t("replies to this post" + (name ? " in #" + name : ""),
+      (name ? "#" + name + " 中" : "") + "这条主帖的回复");
   }
 
   function stateRow({node, following, channel, threadId}) {
     const row = el("div");
     row.append(person(node.id, node.titleForBoard),
-      following ? t(" following ", " 已订阅 ") : t(" opted out of ", " 已退出 "),
-      threadId ? topic(threadId) : "#" + channel);
+      following ? t(" follows ", " 已订阅 ") : t(" opted out of ", " 已退订 "),
+      scope(channel, threadId));
+    if (threadId) row.append(topic(threadId, true));
     return row;
   }
 
@@ -126,36 +138,73 @@ function createTimeline(container, t, locate, loadActivity) {
     collect(data.optOuts, false);
     const outs = data.optOuts ? rows.length - before : "—";
     legend.textContent = t(`Current state · Following ${subs} · Opted out ${outs} · No timestamps`,
-      `当前状态 · 订阅 ${subs} · 已退出 ${outs}（无操作时间）`);
+      `当前状态 · 订阅 ${subs} 项 · 已退订 ${outs} 项（无时间记录）`);
     showStates(rows);
     if (!data.subscriptions || !data.optOuts) states.prepend(el("p", "",
       t("A dash means the current state is unavailable.", "破折号表示相应的当前状态不可用。")));
   }
 
+  function describe(event) {
+    const {kind, nodeId, actor, targetId, target, channel, post, threadId} = event;
+    const action = el("span");
+    action.className = "timeline-action";
+    action.append(person(nodeId, actor));
+    const verb = (en, zh) => el("strong", "", t(en, zh));
+    const self = nodeId && nodeId === targetId;
+    const reply = threadId !== post?.id;
+    if (kind === "subscribe" || kind === "unsubscribe") {
+      const on = kind === "subscribe";
+      if (target) {
+        action.append(verb(on ? " subscribed " : " unsubscribed ", " 替 "), person(targetId, target),
+          verb(on ? " to " : " from ", on ? " 订阅了 " : " 退订了 "));
+      } else action.append(on ? verb(" subscribed to ", " 订阅了 ") : verb(" unsubscribed from ", " 退订了 "));
+      action.append(scope(channel, threadId));
+      return action;
+    }
+    if (kind === "notice") {
+      action.append(verb(" notified ", " 的通知已送达 "), person(targetId, target));
+    } else if (kind === "read") {
+      action.append(verb(" retrieved ", " 通过工具取回了 "));
+      if (self) action.append(reply ? t("its own reply", "自己的回复") : t("its own post", "自己的主帖"));
+      else action.append(t(reply ? "a reply by " : "a post by ", ""), person(targetId, target),
+        t("", reply ? " 的回复" : " 的主帖"));
+    } else if (kind === "reply") {
+      if (self) action.append(verb(" replied to its own post", " 回复了自己的主帖"));
+      else action.append(verb(" replied to a post by ", " 回复了 "), person(targetId, target), t("", " 的主帖"));
+    } else if (kind === "post") action.append(verb(" started a discussion", " 发布了主帖"));
+    else if (kind === "channel") {
+      action.append(verb(" created ", " 创建了频道 "), "#" + channel);
+      return action;
+    } else action.append(el("strong", "", " · " + entries.unconfirmed.label));
+    if (channel) action.append(" · #" + channel);
+    return action;
+  }
+
   function eventRow(event) {
-    const {kind, at, channel, nodeId, actor, target, targetId, post, notice, threadId, text} = event;
+    const {kind, at, post, notice, read, threadId, text} = event;
     const row = el("article");
     row.dataset.kind = kind;
     const meta = el("div");
     const time = el("time", "", date.format(at));
     time.dateTime = time.title = new Date(at).toISOString();
-    let label = labels[kind];
+    meta.append(describe(event));
     if (notice) {
       row.dataset.mentioned = String(notice === "named");
-      label = notice === "named" ? labels.mention : notice === "subscription"
-        ? t("Subscription notification", "订阅通知") : t("Notification · Unknown reason", "通知 · 原因未知");
+      meta.append(el("span", "", help.board[notice].label));
     }
-    if (target) label = kind === "subscribe" ? t("Delegated subscription", "代订阅") : t("Delegated unsubscribe", "代退订");
-    meta.append(el("strong", "", label), person(nodeId, actor));
-    if (target) meta.append("→", person(targetId, target));
-    if (notice) meta.append("←", person(post.nodeId, post.author));
-    if (channel) meta.append(el("span", "", "#" + channel));
+    if (read) {
+      row.dataset.partial = String(read.partial);
+      const extent = el("span", "", read.partial ? t("Preview or excerpt", "预览或片段") : t("Full text", "全文"));
+      extent.title = read.source === "thread" ? "read_thread" : "read_post";
+      meta.append(extent);
+    }
     if (post?.silent) meta.append(t("Silent", "静默追加"));
     meta.append(time);
     row.append(meta);
-    if (threadId && threadId !== post?.id) row.append(topic(threadId));
+    if (threadId && threadId !== post?.id) row.append(topic(threadId, !post));
     if (text) {
-      const prefix = kind === "channel" ? t("Current description · ", "当前说明 · ") : "";
+      const prefix = kind === "channel" ? t("Current description · ", "当前说明 · ")
+        : notice || read?.partial ? t("Board message · ", "Board 原文 · ") : "";
       if (text.length <= 500) row.append(el("p", "", prefix + text));
       else {
         const detail = el("details");
@@ -166,22 +215,26 @@ function createTimeline(container, t, locate, loadActivity) {
         row.append(detail);
       }
     }
-    if (post?.notifiedPaths?.length && !notice)
-      row.append(el("small", "", t("Named · ", "点名 · ") + post.notifiedPaths.join(", ")));
+    if (post?.notifiedPaths?.length && !notice && !read)
+      row.append(el("small", "", t("Named in request · ", "请求点名通知 · ") + post.notifiedPaths.join(", ")));
     return row;
   }
 
   function rebuild() {
     events = [];
-    unmatched = 0;
+    unmatched = unmatchedReads = 0;
     posts = new Map(data.posts.map(post => [post.id, post]));
     for (const channel of data.channels) {
       if (Number.isFinite(channel.createdAt)) events.push({kind: "channel", at: channel.createdAt,
         actor: channel.author, nodeId: channel.nodeId, channel: channel.name, text: channel.description});
     }
-    for (const post of data.posts) events.push({kind: post.threadId === post.id ? "post" : "reply",
-      actor: post.author, nodeId: post.nodeId, at: post.createdAt, post, threadId: post.threadId,
-      channel: post.channel, text: post.text});
+    for (const post of data.posts) {
+      const reply = post.threadId !== post.id;
+      const head = reply ? posts.get(post.threadId) : null;
+      events.push({kind: reply ? "reply" : "post", actor: post.author, nodeId: post.nodeId,
+        target: head?.author, targetId: head?.nodeId, at: post.createdAt, post, threadId: post.threadId,
+        channel: post.channel, text: post.text});
+    }
     for (const [nodeId, node] of data.nodes) {
       const result = data.activity.get(nodeId);
       if (!result || result.unavailable) continue;
@@ -195,7 +248,7 @@ function createTimeline(container, t, locate, loadActivity) {
       }
       for (const request of result.unconfirmed || []) {
         const operation = request.subscribe && request.unsubscribe ? t("Subscribe / unsubscribe", "订阅和取消订阅")
-          : request.subscribe ? labels.subscribe : labels.unsubscribe;
+          : request.subscribe ? t("Subscribe", "订阅") : t("Unsubscribe", "取消订阅");
         events.push({kind: "unconfirmed", at: request.at, actor, nodeId,
           text: t(operation + " appeared in the tool input. No matching confirmation was recorded.",
             "工具输入中包含「" + operation + "」，未找到对应的确认结果。此处显示请求时间。")});
@@ -207,8 +260,19 @@ function createTimeline(container, t, locate, loadActivity) {
           continue;
         }
         if (post.nodeId === nodeId) continue;
-        events.push({kind: "notice", at: item.receivedAt, actor, nodeId, post, threadId: post.threadId,
-          channel: post.channel, text: post.text, notice: data.notifyKind(post, node)});
+        events.push({kind: "notice", at: item.receivedAt, actor: post.author, nodeId: post.nodeId,
+          target: actor, targetId: nodeId, post, threadId: post.threadId, channel: post.channel,
+          text: post.text, notice: data.notifyKind(post, node)});
+      }
+      // A tool may return the same post more than once. Keep each documented result.
+      for (const read of result.reads || []) {
+        const post = posts.get(read.id);
+        if (!post || post.threadId !== read.threadId || !Number.isFinite(read.at)) {
+          unmatchedReads++;
+          continue;
+        }
+        events.push({kind: "read", at: read.at, actor, nodeId, target: post.author, targetId: post.nodeId,
+          read, post, threadId: post.threadId, channel: post.channel, text: post.text});
       }
     }
     events.sort((a, b) => a.at - b.at);
@@ -217,22 +281,60 @@ function createTimeline(container, t, locate, loadActivity) {
     progress();
   }
 
+  function totals(rows) {
+    const count = t(rows.length + (rows.length === 1 ? " event" : " events"), rows.length + " 条记录");
+    if (!agent.value || !kind.value || !rows.length) return count;
+    let own = 0;
+    for (const event of rows) if (event.nodeId === agent.value) own++;
+    const other = rows.length - own;
+    switch (kind.value) {
+      case "notice":
+      case "mention":
+        return count + t(` · ${own} sent · ${other} received`, ` · 发出 ${own} · 收到 ${other}`);
+      case "read":
+        return count + t(` · ${own} retrieved · ${other} by others`, ` · 主动取回 ${own} · 被取回 ${other}`);
+      case "reply":
+        return count + t(` · ${own} written · ${other} by others`, ` · 自己回复 ${own} · 他人回复 ${other}`);
+      case "subscribe":
+      case "unsubscribe":
+        return count + t(` · ${own} initiated · ${other} by others`, ` · 自己操作 ${own} · 他人代办 ${other}`);
+      default: return count;
+    }
+  }
+
+  function emptyState() {
+    if (!empty.isConnected) return;
+    const history = historyKinds.includes(kind.value);
+    if (history && run) {
+      summary.textContent = t("Loading history…", "正在读取历史…");
+      empty.textContent = t("Results will appear when loading finishes.", "读取结束后将显示结果。");
+    } else if (history && !data.activity.size) {
+      summary.textContent = t("History not loaded", "尚未读取历史");
+      empty.textContent = t("Load records above, or choose an agent and load its history.",
+        "点击上方按钮读取全部记录，也可以先选择一个节点，再读取它的历史。");
+    } else empty.textContent = t("No matching events in loaded records.", "已加载的记录中暂无匹配事件。");
+  }
+
   function filter() {
+    hint.update();
     const query = search.value.trim().toLowerCase();
     const rows = events.filter(event => {
       if (agent.value && agent.value !== event.nodeId && agent.value !== event.targetId) return false;
       if (kind.value === "mention" ? event.notice !== "named" : kind.value && event.kind !== kind.value) return false;
-      return !query || [event.actor, event.nodeId, event.target, event.targetId, "#" + event.channel,
-        event.threadId, event.post?.id, event.post?.author, event.text, posts.get(event.threadId)?.text,
-        event.post?.notifiedPaths?.join(" ")].some(value => value?.toLowerCase().includes(query));
+      if (!query) return true;
+      const head = posts.get(event.threadId);
+      const named = event.kind === "post" || event.kind === "reply" ? event.post.notifiedPaths : null;
+      return [event.actor, event.nodeId, event.target, event.targetId, event.channel && "#" + event.channel,
+        event.threadId, event.post?.id, event.text, head?.text, event.post ? null : head?.author, named?.join(" ")]
+        .some(value => value?.toLowerCase().includes(query));
     });
-    summary.textContent = t(rows.length + " events", rows.length + " 条记录");
+    summary.textContent = totals(rows);
     order.textContent = newest ? t("Newest first ↓", "最新在前 ↓") : t("Oldest first ↑", "最早在前 ↑");
+    order.hidden = rows.length < 2;
     showEvents(newest ? rows.reverse() : rows);
     if (!rows.length) {
-      const empty = el("p", "", t("No matching events in loaded records.", "已加载的记录中暂无匹配事件。"));
-      empty.className = "empty";
       list.append(empty);
+      emptyState();
     }
   }
 
@@ -250,22 +352,26 @@ function createTimeline(container, t, locate, loadActivity) {
       if (data.activity.get(id).partial) partial++;
       failed.delete(id);
     }
-    const notes = [t(`Subscription actions and notices · ${loaded}/${total} agents`,
-      `订阅操作与通知 · 已读取 ${loaded}/${total} 个节点`)];
+    const notes = [t(`Subscription changes, deliveries and retrievals · ${loaded}/${total} agents loaded`,
+      `订阅变更、通知送达与工具读取 · 已加载 ${loaded}/${total} 个节点`)];
     if (run) notes.push(t("Loading…", "正在读取…"));
     if (agent.value && !run && missing(agent.value)) notes.push(t("Selected agent not loaded", "所选节点未读取"));
-    if (agent.value && loaded < total) notes.push(t("Other agents may have acted on its behalf", "其他节点可能有代操作"));
+    if (agent.value && total - loaded > Number(missing(agent.value)))
+      notes.push(t("Other histories may show who received or retrieved its posts or acted on its behalf",
+        "其他节点的历史可补充谁收到了它的通知、取回了它的消息或替它操作"));
     if (data.state !== "ok") notes.push(t("Board data incomplete", "Board 数据不完整"));
     if (partial) notes.push(t(`${partial} partial histories`, `${partial} 个节点的记录不完整`));
     if (failed.size) notes.push(t(`${failed.size} unavailable`, `${failed.size} 个节点不可用`));
     if (unmatched) notes.push(t(`${unmatched} notices without a matching message`, `${unmatched} 条通知未匹配到消息`));
+    if (unmatchedReads) notes.push(t(`${unmatchedReads} unmatched retrievals`, `${unmatchedReads} 次工具读取未匹配到消息`));
     if (error) notes.push(error);
     status.textContent = notes.join(" · ");
     one.hidden = !!run || !agent.value || !missing(agent.value);
     one.textContent = failed.has(agent.value) ? t("Retry selected", "重试所选节点") : t("Load selected", "读取所选节点");
     all.hidden = !!run || loaded === total;
-    all.textContent = failed.size || error ? t("Retry all missing agents", "重试全部未读节点") : t("Load all records", "读取全部记录");
+    all.textContent = failed.size || error ? t("Retry missing histories", "重试未加载的节点") : t("Load all records", "读取全部记录");
     cancel.hidden = !run;
+    emptyState();
   }
 
   async function read(ids) {
@@ -313,8 +419,7 @@ function createTimeline(container, t, locate, loadActivity) {
   function prepare(selected) {
     agent.replaceChildren(new Option(t("All agents", "全部节点"), ""));
     for (const node of data.nodes.values()) {
-      const name = data.authors.get(node.path) === null ? node.titleForBoard + " · " + node.id.slice(-8) : node.titleForBoard;
-      const option = new Option(name, node.id, false, node.id === selected);
+      const option = new Option(node.titleForBoard, node.id, false, node.id === selected);
       option.title = node.id;
       agent.add(option);
     }

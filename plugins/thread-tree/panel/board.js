@@ -1,4 +1,4 @@
-function createBoard(container, t, locate, loadActivity) {
+function createBoard(container, t, locate, loadActivity, help, openTimeline) {
   function element(tag, className, text = "") {
     const node = document.createElement(tag);
     node.className = className;
@@ -20,10 +20,10 @@ function createBoard(container, t, locate, loadActivity) {
   clear.id = "clear-author";
   const filters = element("div", "agent-filters");
   const tabs = element("div", "agent-modes");
-  for (const [mode, label] of Object.entries({
-    posts: t("Posts", "发言"), subscriptions: t("Following", "当前订阅"), inbox: t("Notifications", "收到的通知"),
-  })) {
-    const button = element("button", "", label);
+  const modes = ["posts", "subscriptions", "inbox", "read"];
+  const info = help.board;
+  for (const mode of modes) {
+    const button = element("button", "", info[mode].label);
     button.id = "mode-" + mode;
     button.onclick = () => openAgent(agent.id, mode);
     tabs.append(button);
@@ -35,8 +35,8 @@ function createBoard(container, t, locate, loadActivity) {
   kind.id = "notice-kind";
   kind.setAttribute("aria-label", t("Notification source", "通知来源"));
   const kinds = {
-    "": t("All notifications", "全部通知"), subscription: t("Subscription", "订阅通知"),
-    named: t("Named recipient", "含点名"), unknown: t("Unknown source", "来源未知"),
+    "": t("All notifications", "全部通知"), subscription: info.subscription.label,
+    named: info.named.label, unknown: info.unknown.label,
   };
   for (const [key, name] of Object.entries(kinds)) kind.add(new Option(name, key));
   filters.append(clear, tabs, target, kind);
@@ -45,7 +45,18 @@ function createBoard(container, t, locate, loadActivity) {
   summary.setAttribute("role", "status");
   const feed = element("div", "board-feed");
   tools.append(channel, search, filters);
-  container.append(tools, bar, feed);
+  const targetKey = () => target.value.startsWith("c:") ? "channel" : target.value ? "thread" : "subscriptions";
+  const noticeKey = () => kind.value || "inbox";
+  const hint = help.hints("board", info, () => {
+    if (!agent) return search.value.trim() ? "matches" : "all";
+    if (mode === "subscriptions") return targetKey();
+    return mode === "inbox" ? noticeKey() : mode;
+  }, [
+    ...modes.map((name, i) => [tabs.children[i], name]),
+    [clear, "clear"], [channel, "all"], [search, "matches"],
+    [target, () => target.value ? targetKey() : "targets"], [kind, noticeKey],
+  ]);
+  container.append(tools, hint.box, bar, feed);
 
   const date = new Intl.DateTimeFormat(t("en", "zh-CN"), { dateStyle: "short", timeStyle: "short" });
   function timestamp(ms) {
@@ -60,7 +71,8 @@ function createBoard(container, t, locate, loadActivity) {
   let snapshot;
   let topics = [];
   let agent, mode, loading, error;
-  let received = new Map();
+  let history = new Map();
+  const relations = createMessageDetails(t, locate, openTimeline, timestamp);
   const expanded = new Set();
 
   function render(data) {
@@ -70,7 +82,7 @@ function createBoard(container, t, locate, loadActivity) {
     agent = same && agent ? data.nodes.get(agent.id) : null;
     loading = error = null;
     snapshot = data;
-    channel.replaceChildren(new Option(t("All channels", "全部频道"), ""));
+    channel.replaceChildren(new Option(t("All channels", "全部频道") + " (" + data.channels.length + ")", ""));
     for (const { name, description } of data.channels) {
       const option = new Option("#" + name, name, false, name === previous);
       option.title = description || name;
@@ -98,14 +110,15 @@ function createBoard(container, t, locate, loadActivity) {
   function targets() {
     const sub = snapshot.subscriptions?.get(agent.id);
     const selected = target.value;
-    target.replaceChildren(new Option(t("All subscriptions", "全部订阅"), ""));
+    target.replaceChildren(new Option(info.targets.label +
+      (sub ? " (" + (sub.channels.length + sub.threads.length) + ")" : ""), ""));
     for (const name of sub?.channels || [])
-      target.add(new Option(t("New posts", "频道主帖") + " · #" + name, "c:" + name));
+      target.add(new Option(info.channel.label + " · #" + name, "c:" + name));
     const threads = new Set(sub?.threads);
     for (const {post} of topics) {
       if (!threads.delete(post.id)) continue;
       const preview = post.text.replace(/\s+/g, " ").trim().slice(0, 70);
-      target.add(new Option(t("Replies", "讨论回复") + " · #" + post.channel + " · " + preview, "t:" + post.id));
+      target.add(new Option(info.thread.label + " · #" + post.channel + " · " + post.author + " · " + preview, "t:" + post.id));
     }
     for (const id of threads) target.add(new Option(t("Missing thread", "讨论不可用") + " · " + id, "t:" + id));
     target.value = selected;
@@ -118,7 +131,7 @@ function createBoard(container, t, locate, loadActivity) {
     channel.value = search.value = target.value = kind.value = "";
     targets();
     error = null;
-    if (mode !== "inbox" || snapshot.activity.has(id)) return show();
+    if ((mode !== "inbox" && mode !== "read") || snapshot.activity.has(id)) return show();
     if (loading === id) return show();
     const current = snapshot;
     loading = id;
@@ -131,7 +144,7 @@ function createBoard(container, t, locate, loadActivity) {
     } finally {
       if (current === snapshot && loading === id) {
         loading = null;
-        if (mode === "inbox" && agent?.id === id) show();
+        if ((mode === "inbox" || mode === "read") && agent?.id === id) show();
       }
     }
   }
@@ -154,8 +167,6 @@ function createBoard(container, t, locate, loadActivity) {
           : t("No current subscriptions.", "没有当前订阅。"));
         return null;
       }
-      note(t("Current channel posts and discussion replies. This history can predate the subscription.",
-        "频道订阅对应主帖，讨论订阅对应回复。这里包含订阅前的内容，实际送达请看「收到的通知」。"));
       const channels = new Set(sub.channels), threads = new Set(sub.threads);
       return post => post.id === post.threadId
         ? channels.has(post.channel) && (!target.value || target.value === "c:" + post.channel)
@@ -164,38 +175,46 @@ function createBoard(container, t, locate, loadActivity) {
 
     const record = snapshot.activity.get(agent.id);
     if (!record) {
-      if (loading === agent.id) note(t("Reading recorded notifications…", "正在读取通知记录…"));
+      if (loading === agent.id) note(t("Loading this agent’s history…", "正在读取该节点的历史记录…"));
       else {
         if (error) note(error);
-        const retry = element("button", "", error ? t("Retry", "重试") : t("Read notifications", "读取通知"));
+        const retry = element("button", "", error ? t("Retry", "重试") : t("Load agent history", "读取该节点历史"));
         retry.id = "retry-inbox";
-        retry.onclick = () => openAgent(agent.id, "inbox");
+        retry.onclick = () => openAgent(agent.id, mode);
         feed.append(retry);
       }
       return null;
     }
     const messages = new Map(snapshot.posts.map(post => [post.id, post]));
-    received = new Map();
-    for (const item of record.items) {
+    history = new Map();
+    let skipped = 0;
+    const reads = mode === "read";
+    for (const item of reads ? (record.reads || []) : record.items) {
       const post = messages.get(item.id);
-      if (post && post.threadId === item.threadId && post.nodeId !== agent.id)
-        received.set(item.id, { kind: snapshot.notifyKind(post, agent), at: item.receivedAt });
+      if (!post || post.threadId !== item.threadId || (!reads && post.nodeId === agent.id)) {
+        skipped++;
+        continue;
+      }
+      if (reads) {
+        // The Board shows each matching message once. The timeline lists each retrieval.
+        const latest = history.get(post.id);
+        if (!latest || latest.at <= item.at) history.set(post.id, item);
+      } else history.set(post.id, { kind: snapshot.notifyKind(post, agent), at: item.receivedAt });
     }
-    note(t("Recorded previews linked to full Board messages. A named recipient may also be subscribed.",
-      "记录中收到的是通知预览，下方展示对应的 Board 全文。被点名时也可能同时订阅。"));
-    if (record.partial || received.size !== record.items.length)
+    if (record.partial || skipped)
       note(t("Some history or Board messages could not be matched.", "部分历史记录或 Board 消息无法核对。"));
-    return post => received.has(post.id) && (!kind.value || received.get(post.id).kind === kind.value);
+    return post => history.has(post.id) && (reads || !kind.value || history.get(post.id).kind === kind.value);
   }
 
   function show(preserve = false) {
+    hint.update();
     const scroll = preserve ? feed.scrollTop : 0;
     const page = preserve ? bar.querySelector("select")?.selectedIndex : 0;
     feed.replaceChildren();
     const warning = states[snapshot.state];
     if (warning) feed.append(element("div", "board-notice", warning));
-    const info = snapshot.channels.find(item => item.name === channel.value);
-    if (info?.description) feed.append(element("div", "board-description", info.description));
+    const channelInfo = snapshot.channels.find(item => item.name === channel.value);
+    if (channelInfo?.description) feed.append(element("div", "board-description", channelInfo.description));
 
     const include = agentFilter();
     if (!include) { bar.hidden = true; return; }
@@ -215,11 +234,10 @@ function createBoard(container, t, locate, loadActivity) {
       count += Number(head) + visible.length;
       results.push({ post, head, replies: visible, total: replies.length });
     }
-    const prefix = channel.value ? "" : t(`Channels ${snapshot.channels.length} · `, `${snapshot.channels.length} 个频道 · `);
-    summary.textContent = prefix + t(
-      `Discussions ${results.length} · ${filtering ? "Matches" : "Messages"} ${count} · Latest first`,
-      `${results.length} 个讨论 · ${filtering ? "命中 " : ""}${count} 条消息 · 最近活动优先`
-    );
+    const messages = count + (filtering ? " matching" : "") + (count === 1 ? " message" : " messages");
+    const discussions = results.length + (results.length === 1 ? " discussion" : " discussions");
+    summary.textContent = t(messages + " in " + discussions + " · Latest activity first",
+      `${results.length} 个讨论中有 ${count} 条${filtering ? "匹配" : ""}消息 · 最近活动优先`);
     bar.replaceChildren(summary);
     bar.hidden = !snapshot.channels.length;
     if (!results.length && (!warning || snapshot.channels.length)) {
@@ -270,7 +288,7 @@ function createBoard(container, t, locate, loadActivity) {
   function discussion({ post, head, replies, total }, filtering) {
     const article = element("article", "discussion");
     article.dataset.id = post.id;
-    article.append(message(post, "post", filtering && head));
+    article.append(message(post, post, filtering && head, !head));
     if (!replies.length) return article;
 
     const toggle = element("button", "toggle-replies");
@@ -283,7 +301,7 @@ function createBoard(container, t, locate, loadActivity) {
       list.hidden = !open;
       if (open && !list.childElementCount) {
         const rows = element("div", "");
-        paginate(list, rows, replies, reply => message(reply, "reply", filtering));
+        paginate(list, rows, replies, reply => message(reply, post, filtering));
         list.append(rows);
       }
     }
@@ -298,13 +316,15 @@ function createBoard(container, t, locate, loadActivity) {
     return article;
   }
 
-  function message(post, className, match) {
+  function message(post, original, match, contextOnly = false) {
+    const className = post === original ? "post" : "reply";
     const body = element("div", className + (match ? " match" : ""));
     body.dataset.id = post.id;
     const meta = element("div", "board-meta");
-    if (className === "post") meta.append(element("span", "board-channel", "#" + post.channel));
+    if (contextOnly) meta.append(element("span", "context-label", t("Original post · context only", "原帖 · 仅供参考")));
     const canLocate = !!post.nodeId;
-    const by = element(canLocate ? "button" : "span", canLocate ? "author locate" : "author", post.author);
+    const by = element(canLocate ? "button" : "span", canLocate ? "author locate" : "author",
+      snapshot.nodes.get(post.nodeId)?.titleForBoard || post.author);
     if (canLocate) {
       by.title = t("Locate in agent tree", "在派发树中定位") + " " + post.author;
       by.setAttribute("aria-label", by.title);
@@ -314,12 +334,27 @@ function createBoard(container, t, locate, loadActivity) {
     const time = element("time", "", timestamp(post.createdAt));
     if (time.textContent !== "—") time.dateTime = new Date(post.createdAt).toISOString();
     meta.append(by);
-    if (agent && mode === "inbox" && match) {
-      const notice = received.get(post.id);
-      meta.append(element("span", "receipt", kinds[notice.kind] + " · " + t("Received ", "收到于 ") + timestamp(notice.at)));
-    }
+    if (post === original) meta.append(t("posted in", "发布到"), element("span", "board-channel", "#" + post.channel));
+    else if (post.nodeId && post.nodeId === original.nodeId) meta.append(t("replied to its own post", "回复了自己的主帖"));
+    else meta.append(t("replied to a post by ", "回复了 ") +
+      (snapshot.nodes.get(original.nodeId)?.titleForBoard || original.author) + t("", " 的主帖"));
+    const details = element("button", "show-relations", info.relations.label);
+    details.onclick = () => relations(snapshot, post, original);
+    meta.append(details);
     meta.append(time);
-    body.append(meta, element("div", "board-text", post.text));
+    body.append(meta);
+    if (agent && match && (mode === "inbox" || mode === "read")) {
+      const event = history.get(post.id);
+      const action = mode === "inbox" ? t(" received a notification", " 收到通知") + " · " + kinds[event.kind]
+        : event.partial ? t(" last retrieved a preview or excerpt", " 最近一次取回了预览或片段")
+          : t(" last retrieved the full message", " 最近一次取回了完整消息");
+      body.append(element("div", "receipt", agent.titleForBoard + action + " · " + timestamp(event.at)));
+    } else if (post.notifiedPaths?.length || post.silent) {
+      const text = post.silent ? t("Silent post · no notifications", "静默发布 · 不发送通知")
+        : t("Named by sender · ", "点名通知 · ") + post.notifiedPaths.join(", ");
+      body.append(element("div", "recipient-list", text));
+    }
+    body.append(element("div", "board-text", post.text));
     return body;
   }
 
@@ -331,4 +366,90 @@ function createBoard(container, t, locate, loadActivity) {
   };
 
   return { render, openAgent };
+}
+
+// Relationship lists use only the selected Board and the histories the user already loaded.
+function createMessageDetails(t, locate, openTimeline, timestamp) {
+  const $ = id => document.getElementById(id);
+  const dialog = $("relations");
+  $("close-relations").onclick = () => dialog.close();
+  $("relation-timeline").onclick = () => {
+    dialog.close();
+    openTimeline();
+  };
+
+  function person(node, path, detail) {
+    const wrapper = document.createElement("div");
+    const link = document.createElement(node ? "button" : "span");
+    link.textContent = node?.titleForBoard || path;
+    if (node) {
+      link.title = t("Locate in tree", "在派发树中定位") + " · " + node.id;
+      link.onclick = () => { dialog.close(); locate(node.id); };
+    }
+    wrapper.append(link);
+    if (detail) wrapper.append(" · " + detail);
+    return wrapper;
+  }
+
+  return (data, post, original) => {
+    const reply = post !== original;
+    $("relation-topic").textContent = "#" + post.channel + " · " + post.text;
+    $("relation-sent").replaceChildren(person(data.nodes.get(post.nodeId), post.author, timestamp(post.createdAt)));
+    $("relation-reply-label").hidden = $("relation-reply").hidden = !reply;
+    if (reply) $("relation-reply").replaceChildren(person(data.nodes.get(original.nodeId), original.author,
+      original.text.length > 100 ? original.text.slice(0, 100) + "…" : original.text));
+    const named = $("relation-named");
+    named.replaceChildren(...(post.notifiedPaths || []).map(path => person(data.nodeAt(path, post.createdAt), path)));
+    if (!named.childElementCount) named.textContent = post.silent ? t("Silent post", "静默发布")
+      : post.notifiedPaths ? t("No one named", "未点名") : t("Unavailable", "无点名记录可查");
+
+    const delivered = [], reads = [], channelSubs = [], threadSubs = [];
+    let loaded = 0, partial = 0;
+    const matches = item => item.id === post.id && item.threadId === post.threadId;
+    for (const node of data.nodes.values()) {
+      const sub = data.subscriptions?.get(node.id);
+      if (sub?.channels.includes(post.channel)) channelSubs.push(person(node));
+      if (sub?.threads.includes(post.threadId)) threadSubs.push(person(node));
+      const record = data.activity.get(node.id);
+      if (!record || record.unavailable) continue;
+      loaded++;
+      if (record.partial) partial++;
+      const notice = record.items.find(matches);
+      if (notice && post.nodeId !== node.id) delivered.push(person(node, null, timestamp(notice.receivedAt)));
+      const fetched = record.reads?.filter(matches);
+      if (fetched?.length) {
+        const parts = fetched.filter(item => item.partial).length;
+        const full = fetched.length - parts;
+        const counts = [];
+        if (full) counts.push(t("Full message × " + full, "完整消息 " + full + " 次"));
+        if (parts) counts.push(t("Preview or excerpt × " + parts, "预览或片段 " + parts + " 次"));
+        reads.push(person(node, null, counts.join(" · ")));
+      }
+    }
+    const coverage = !loaded ? "none" : partial || loaded < data.nodes.size ? "partial" : "complete";
+    for (const [id, entries] of [["relation-delivered", delivered], ["relation-read", reads]]) {
+      const row = $(id);
+      row.dataset.coverage = coverage;
+      row.replaceChildren(...entries);
+      if (!entries.length) row.textContent = !loaded ? t("History not loaded", "尚未读取节点历史")
+        : t("No evidence in loaded histories", "已读取的记录中未找到");
+    }
+    const channel = [t("Following posts in #", "当前订阅频道主帖 · #") + post.channel, channelSubs];
+    const discussion = [t("Following replies here", "当前订阅本讨论的回复"), threadSubs];
+    function subscribers(labelId, rowId, [title, list]) {
+      $(labelId).textContent = title;
+      $(rowId).replaceChildren(...list);
+      if (!list.length) $(rowId).textContent = data.subscriptions
+        ? t("None in this tree", "这棵树中暂无订阅者") : t("Unavailable", "订阅信息不可用");
+    }
+    subscribers("relation-target", "relation-followers", reply ? discussion : channel);
+    subscribers("other-target", "other-followers", reply ? channel : discussion);
+    const count = loaded + "/" + data.nodes.size;
+    $("relation-coverage").textContent = t("Checked " + count + " agents for deliveries and tool reads.",
+      "已核对 " + count + " 个节点的送达和工具读取记录。") +
+      (partial ? t(" " + partial + " histories are incomplete.", "其中 " + partial + " 个节点的历史不完整。") : "");
+    $("relation-timeline").hidden = loaded === data.nodes.size;
+    dialog.showModal();
+    dialog.querySelector(".relation-body").scrollTop = 0;
+  };
 }

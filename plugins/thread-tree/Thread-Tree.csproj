@@ -11,7 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src/*.cs" />
-    <EmbeddedResource Include=".codex-plugin/plugin.json;panel/index.html;panel/app.js;panel/style.css;panel/board.js;panel/board.css;panel/timeline.js;panel/timeline.css;assets/sidebar.png"
+    <EmbeddedResource Include=".codex-plugin/plugin.json;panel/index.html;panel/app.js;panel/style.css;panel/filters.js;panel/board.js;panel/board.css;panel/timeline.js;panel/timeline.css;assets/sidebar.png"
                       LogicalName="%(Filename)%(Extension)" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.11" />
     <PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="2.1.11" />

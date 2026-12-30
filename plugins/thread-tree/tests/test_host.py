@@ -134,7 +134,7 @@ class HostTests(unittest.TestCase):
 
         html = asset("index.html")
         css = "\n".join(map(asset, ("style.css", "board.css", "timeline.css")))
-        js = "\n".join(map(asset, ("board.js", "timeline.js", "app.js")))
+        js = "\n".join(map(asset, ("filters.js", "board.js", "timeline.js", "app.js")))
         html = html.replace("<!--STYLE-->", f"<style>{css}</style>")
         html = html.replace("<!--SCRIPT-->", f"<script>{js}</script>")
         self.assertEqual(panel["text"], html.replace("<!--VERSION-->", self.manifest["version"]))

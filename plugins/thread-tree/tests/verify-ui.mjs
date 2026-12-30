@@ -13,7 +13,7 @@ const bundle = (...names) => names.map(name => read('panel/' + name)).join('\n')
 const panel = read('panel/index.html')
   .replace('<!--VERSION-->', JSON.parse(read('.codex-plugin/plugin.json')).version)
   .replace('<!--STYLE-->', () => `<style>${bundle('style.css', 'board.css', 'timeline.css')}</style>`)
-  .replace('<!--SCRIPT-->', () => `<script>${bundle('board.js', 'timeline.js', 'app.js')}</script>`);
+  .replace('<!--SCRIPT-->', () => `<script>${bundle('filters.js', 'board.js', 'timeline.js', 'app.js')}</script>`);
 
 function snapshot(large = false) {
   const capturedAt = Date.now();
@@ -76,7 +76,7 @@ function snapshot(large = false) {
 }
 
 // These functions run in the blank host page. Only the panel runs in the iframe.
-function host(html, data) {
+function host(html, data, locale) {
   const frame = document.createElement('iframe');
   frame.style = 'position:fixed;inset:0;border:0;width:100%;height:100%';
   const pending = [], methods = [];
@@ -87,7 +87,7 @@ function host(html, data) {
     if (request.method === 'ui/initialize') {
       reply({ protocolVersion: request.params.protocolVersion, hostCapabilities: {},
         hostInfo: { name: 'test', version: '1' },
-        hostContext: { locale: 'zh-CN', theme: 'dark', displayMode: 'fullscreen' } });
+        hostContext: { locale, theme: 'dark', displayMode: 'fullscreen' } });
     }
     if (request.method === 'tools/call') pending.push({ params: request.params, reply });
   };
@@ -126,12 +126,14 @@ function host(html, data) {
   frame.srcdoc = html;
 }
 
-async function initial() {
+async function initial(locale) {
   await respond({ structuredContent: data });
   await until(() => visible(thread(0)), 'Missing thread directory');
   const handshake = methods.filter(m => ['ui/initialize', 'ui/notifications/initialized', 'tools/call'].includes(m));
   check(handshake.join() === 'ui/initialize,ui/notifications/initialized,tools/call', 'Unexpected startup sequence');
-  check($('#refresh').textContent.includes('刷新') && $('#snapshot-time').textContent.trim(), 'Missing locale or snapshot time');
+  check(frame.contentDocument.documentElement.lang === locale && $('#snapshot-time').textContent.trim()
+    && /\p{Script=Han}/u.test($('#refresh').textContent) === locale.startsWith('zh'),
+    'Missing locale or snapshot time');
   check(frame.contentWindow.getComputedStyle(frame.contentDocument.documentElement).colorScheme.includes('dark'),
     'The panel needs a dark color scheme');
 }
@@ -164,6 +166,8 @@ function treeChecks() {
   for (const term of ['awaiter_tests', 'Luna', 'awaiter', data.agents[2].id]) {
     input('#agent-search', term);
     check([0, 1, 2].every(i => visible(agent(i))) && !visible(agent(3)), 'Search with ancestor chain ' + term);
+    if (term === 'Luna' || term === data.agents[2].id)
+      check($(agent(2) + '.matched > .node .inspect').textContent.includes(term), 'Hidden match ' + term);
   }
   input('#agent-search', '');
   click('#expand-all');
@@ -178,6 +182,9 @@ function treeChecks() {
   Object.defineProperty(frame.contentWindow.navigator, 'clipboard', { value: { writeText: text => { copied = text; } } });
   click('#copy-id');
   check(copied === data.agents[2].id, 'Copy thread ID');
+  click('#locate-parent');
+  check(!visible('#details') && visible(agent(1) + '.located'), 'Locate the immediate parent');
+  click(agent(1) + ' .inspect');
   click('#close-details');
   click('#show-board');
   check(count('.discussion') === 3 && !visible('.reply'), 'Only current thread discussions, replies folded');
@@ -201,13 +208,13 @@ async function boardChecks() {
   click('#collapse-all');
   click('#show-board');
   input('#board-search', '滚动位置');
-  click('.reply.match .locate');
+  click('.reply.match .author.locate');
   await until(() => visible(agent(1) + '.located'), 'Board to tree should reveal the matching agent');
   click(thread(1));
   click('#show-board');
-  check(count('.discussion') === 1 && !visible('.discussion .locate'), 'Ambiguous authors cannot identify an agent');
+  check(count('.discussion') === 1 && !visible('.discussion .author.locate'), 'Ambiguous authors cannot identify an agent');
   click('#show-levels');
-  check($('#unassigned').textContent.includes('1 条'), 'An unmatched author must be called out');
+  check(/\b1\b/.test($('#unassigned').textContent), 'An unmatched author must be called out');
   click('#close-levels');
   click('#show-tree');
   click(thread(0));
@@ -265,7 +272,8 @@ async function largeChecks() {
   input('#agent-search', 'Luna');
   check(visible(agent(2)) && visible(agent(0)), 'Search outside current page');
   input('#agent-search', '');
-  check(!visible(agent(2)) && $('#page').value === '0', 'Clearing search should restore the page');
+  check(!visible(agent(2)) && $('#page').value === '0' && $('#only-branches').checked,
+    'Clearing search should restore the page and branch filter');
   click('#show-board');
   check(count('.discussion') === 20, 'Expected first page of discussions');
   const first = $('.discussion').dataset.id;
@@ -276,36 +284,60 @@ async function largeChecks() {
   input('.board-summary .board-pages select', '1');
   check($('.discussion').dataset.id !== first && count('.discussion') === 20, 'Page two of discussions');
   input('#board-search', '滚动位置');
-  click('.reply.match .locate');
+  click('.reply.match .author.locate');
   await until(() => visible(agent(1) + '.located'), 'Off-page author not revealed');
   check($('#page').value === '14' && $('#next').disabled, 'Locate should open the last page');
+  click(agent(0) + ' > .node .focus-branch');
+  click('#whole-tree');
+  check($('#page').value === '14' && visible(agent(0) + '.located'), 'Return to the original branch and page');
   check(methods.filter(m => m === 'tools/call').length === 1, 'Paging must be local');
 }
 
 async function authorChecks() {
   click(thread(1));
   click('#show-board');
-  check(count('.locate') === 1, 'Only the author in this tree can be linked');
-  click('.locate');
+  check(count('.post .author.locate') === 1, 'Only the author in this tree can be linked');
+  click('.post .author.locate');
   check(visible(agent(7) + '.located') && !visible(agent(8) + ' .posts'), 'Author ID resolves duplicate paths');
   click(agent(7) + ' .posts');
   check(count('.discussion') === 1, 'Author filter must exclude different authors at the same path');
+  click('#show-tree');
+  click(agent(8) + ' .inspect');
+  click('#view-read');
+  const { rootId, id, threadId } = data.board.posts.find(post => post.authorId === data.agents[7].id);
+  const agentId = data.agents[8].id;
+  const reads = [{ id, threadId, at: data.capturedAt - 1000, source: 'post', partial: false }];
+  await respond({ structuredContent: { results: [{ agentId, partial: false, items: [], changes: [], reads }] } },
+    { rootId, agentIds: [agentId], through: data.capturedAt }, 'thread_tree_activity');
+  await until(() => visible(`.post.match[data-id="${id}"]`), 'Reading a post by a different agent with the same path');
 }
 
 async function subscriptionChecks() {
   const [head, named, reply, mine, otherReply, elsewhere] = data.board.posts;
+  const reviewer = data.agents[6];
   const open = mode => {
     click(agent(6) + ' .inspect');
     click('#view-' + mode);
   };
   const matches = (...posts) => count('.discussion .match') === posts.length && posts.every(post =>
     visible(`.match[data-id="${post.id}"]`) && $('.discussions').textContent.includes(post.text));
+  const includes = (field, node = reviewer) => $('#relation-' + field).textContent.includes(node.path);
+  function relations(post, coverage) {
+    click(`.match[data-id="${post.id}"] .show-relations`);
+    check(visible('#relations:modal') && $('#relation-sent').textContent.includes(post.author), 'Message sender');
+    check(['#relation-read', '#relation-delivered'].every(id => $(id).dataset.coverage === coverage),
+      'Incomplete activity should be labelled');
+  }
   open('posts');
   check(matches(mine), 'Node details should show only this agent’s own posts');
   click('#show-tree');
   open('subscriptions');
   input('#subscription-target', 'c:design');
   check(matches(head) && !visible('.reply'), 'A channel subscription covers top-level posts only');
+  relations(head, 'none');
+  check(includes('followers') && includes('followers', data.agents[2]) &&
+    /0\s*\/\s*8/.test($('#relation-coverage').textContent), 'Channel followers with no histories loaded');
+  click('#close-relations');
   input('#subscription-target', 't:' + head.id);
   check(matches(reply, otherReply) && $('.post').textContent.includes(head.text), 'Thread subscription lost reply context');
   click('#show-tree');
@@ -314,7 +346,6 @@ async function subscriptionChecks() {
   await new Promise(requestAnimationFrame);
   check(!pending.length, 'Inspecting subscriptions must not read notification history');
 
-  const reviewer = data.agents[6];
   const args = { rootId: head.rootId, agentIds: [reviewer.id], through: data.capturedAt };
   const inbox = result => respond({ structuredContent: {
     results: [{ agentId: reviewer.id, partial: false, items: [], changes: [], ...result }]
@@ -329,17 +360,40 @@ async function subscriptionChecks() {
     { ...receipt(otherReply), threadId: named.id }, { ...receipt(head), id: data.agents[0].id }];
   const change = { channel: 'release', threadId: null, target: reviewer.path };
   const changes = [{ ...change, at: named.createdAt - 60000, enabled: true },
+    { channel: 'design', threadId: null, target: data.agents[2].path, at: reply.createdAt + 2000, enabled: true },
     { ...change, at: mine.createdAt + 1000, enabled: false }];
-  await inbox({ items, changes, partial: true, unconfirmed: [
+  const reads = [
+    { id: head.id, threadId: head.id, source: 'thread', partial: true, at: mine.createdAt - 2000 },
+    { id: head.id, threadId: head.id, source: 'post', partial: false, at: mine.createdAt - 1000 },
+    { id: otherReply.id, threadId: head.id, source: 'thread', partial: true, at: otherReply.createdAt + 1000 },
+    { id: named.id, threadId: head.id, source: 'thread', partial: true, at: mine.createdAt },
+  ];
+  await inbox({ items, changes, reads, partial: true, unconfirmed: [
     { at: mine.createdAt + 2000, subscribe: false, unsubscribe: true }
   ] });
   await until(() => matches(named, reply), 'Match receipt, discussion and active snapshot before showing messages');
   input('#notice-kind', 'named');
   check(matches(named), 'Named notifications');
+  relations(named, 'partial');
+  const mentionedOnly = data.agents[3];
+  check(includes('named') && includes('named', mentionedOnly) && includes('delivered') &&
+    !includes('delivered', mentionedOnly) && !includes('read') && !includes('followers'),
+    'Naming a recipient does not establish delivery, retrieval or a current subscription');
+  click('#close-relations');
   input('#notice-kind', 'subscription');
   check(matches(reply) && $('.post').textContent.includes(head.text), 'Subscription notifications with post context');
   input('#notice-kind', '');
-  click('#mode-posts');
+  click('#mode-read');
+  check(matches(head, otherReply), 'Retrieval requires a matching message and discussion ID');
+  relations(head, 'partial');
+  const mixed = $('#relation-read').textContent;
+  check(mixed.includes('完整消息 1 次') && mixed.includes('预览或片段 1 次'), 'Keep full and partial reads distinct');
+  click('#close-relations');
+  relations(otherReply, 'partial');
+  check($('#relation-reply').textContent.includes(head.text), 'Reply relationships should identify the original post');
+  check(includes('read') && !includes('delivered') && includes('followers') && !includes('followers', data.agents[2]),
+    'A retrieved reply has its own delivery records and discussion followers');
+  click('#close-relations');
   click('#mode-inbox');
   await new Promise(requestAnimationFrame);
   check(matches(named, reply) && !pending.length, 'Reopening an inbox should reuse the successful read');
@@ -350,14 +404,40 @@ async function timelineChecks() {
   click(agent(6) + ' .inspect');
   click('#view-timeline');
   const rows = '#timeline-list > article';
+  const [head, named, , , otherReply] = data.board.posts;
+  const reviewer = data.agents[6];
+  const direction = (from, to) => {
+    const links = [...frame.contentDocument.querySelectorAll(rows + ' .timeline-action .timeline-locate')];
+    check(links.length === 2 && links[0].textContent.includes(from) && links[1].textContent.includes(to),
+      'Expected timeline participants in order ' + from + ' → ' + to);
+    const selected = data.agents.find(node => node.id === $('#timeline-agent').value);
+    check($(rows + ' .timeline-locate.selected')?.textContent.includes(selected.path), 'Highlight selected participant');
+  };
   await until(() => visible(rows), 'Missing agent timeline');
   const sequence = [...frame.contentDocument.querySelectorAll(rows)].map(row => row.dataset.kind);
-  if (sequence[0] === 'unconfirmed') sequence.reverse();
-  check(sequence.join() === 'subscribe,notice,notice,post,unsubscribe,unconfirmed', 'Unexpected history: ' + sequence.join());
+  if (sequence[0] === 'read') sequence.reverse();
+  check(sequence.join() === 'subscribe,notice,notice,subscribe,read,read,post,unsubscribe,unconfirmed,read',
+    'Unexpected history: ' + sequence.join());
   input('#timeline-kind', 'unsubscribe');
   check(count(rows) === 1, 'Unconfirmed requests must not count as recorded changes');
   input('#timeline-kind', 'mention');
   check(count(rows) === 1 && visible(rows + '[data-mentioned=true]'), 'Timeline should distinguish named notifications');
+  direction(named.author, reviewer.path);
+  input('#timeline-agent', data.agents[4].id);
+  direction(named.author, reviewer.path);
+  input('#timeline-agent', data.agents[3].id);
+  check(!visible(rows), 'Named agents without recorded delivery should have no notification event');
+  input('#timeline-agent', reviewer.id);
+  input('#timeline-kind', 'read');
+  check(count(rows) === 3 && $(rows + '[data-partial=false]').textContent.includes(head.text)
+    && $(rows + '[data-partial=true]').textContent.includes(otherReply.text), 'Full and partial retrieval events');
+  input('#timeline-agent', data.agents[1].id);
+  direction(reviewer.path, otherReply.author);
+  input('#timeline-kind', 'reply');
+  direction(otherReply.author, head.author);
+  input('#timeline-kind', 'subscribe');
+  input('#timeline-agent', data.agents[2].id);
+  direction(reviewer.path, data.agents[2].path);
   input('#timeline-kind', '');
   input('#timeline-agent', '');
   check(count(rows + '[data-kind=channel]') === 1 && count(rows + '[data-kind=reply]') === 2,
@@ -365,6 +445,97 @@ async function timelineChecks() {
   input('#timeline-agent', data.agents[6].id);
   await new Promise(requestAnimationFrame);
   check(!pending.length, 'Timeline should reuse cached history without loading other agents');
+}
+
+async function filterHelpChecks() {
+  const doc = frame.contentDocument;
+  const locale = doc.documentElement.lang;
+  const chinese = locale.startsWith('zh');
+  const hint = view => $('#' + view + '-hint .hint-text').textContent.trim();
+  const describes = selector => {
+    const text = $(selector).getAttribute('aria-description');
+    return text && hint('board').includes(text);
+  };
+  const reachable = selector => {
+    const node = $(selector);
+    const { x, y, width, height } = node.getBoundingClientRect();
+    check(width && height && x >= -1 && x + width <= frame.clientWidth + 1 &&
+      node.contains(doc.elementFromPoint(x + width / 2, y + height / 2)),
+      'Unreachable control ' + selector + ' at ' + frame.clientWidth + 'px');
+  };
+  function placement(view, control, feed) {
+    const bar = $('#' + view + '-hint');
+    const box = bar.getBoundingClientRect();
+    check(box.height && box.top >= $(control).getBoundingClientRect().bottom - 1 &&
+      box.bottom <= $(feed).getBoundingClientRect().top + 1 && $(feed).clientHeight && !$(feed).contains(bar),
+      view + ' hint should stay between the controls and the scrolling results');
+    check(hint(view) && /\p{Script=Han}/u.test(hint(view)) === chinese, view + ' hint locale');
+  }
+
+  if (!visible('#tree')) click(thread(0));
+  reachable('#tree-help');
+  check($('#agent-search').getAttribute('aria-description'), 'Missing agent search help');
+  click('#show-board');
+  placement('board', '#board-search', '.board-feed');
+  const overview = hint('board');
+  click('#show-tree');
+  click(agent(6) + ' .subscriptions');
+  placement('board', '#subscription-target', '.board-feed');
+  for (const id of ['#mode-posts', '#mode-subscriptions', '#mode-inbox', '#mode-read', '#board-help']) reachable(id);
+  const active = hint('board');
+  const results = messages => {
+    const counts = $('.board-summary [role=status]').textContent.match(/\d+/g);
+    return count('.discussion .match') === messages && counts.join() === (chinese ? [1, messages] : [messages, 1]).join();
+  };
+  const unchanged = () => $('#mode-subscriptions').ariaPressed === 'true' && results(3);
+  check(active !== overview && describes('#mode-subscriptions') && unchanged(), 'Subscription hint and results');
+  const point = type => $('#mode-inbox').dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
+  point('pointerover');
+  const inbox = hint('board');
+  check(describes('#mode-inbox') && inbox !== active && unchanged(), 'Hover should preview the inbox');
+  point('pointerout');
+  check(hint('board') === active, 'Hover preview did not restore the selected hint');
+  $('#mode-posts').focus();
+  check(describes('#mode-posts') && hint('board') !== active && unchanged(), 'Keyboard should preview sent messages');
+  $('#mode-posts').blur();
+  check(hint('board') === active, 'Blur did not restore the selected hint');
+  click('#mode-posts');
+  check(hint('board') !== active && results(1), 'Sent filter should update the hint and results');
+  click('#mode-subscriptions');
+
+  click('#board-help');
+  check(visible('#filter-guide:modal'), 'Expected a modal filter guide');
+  reachable('#guide-language');
+  const language = chinese ? 'en' : 'zh-CN';
+  const hintLanguage = () => $('#board-hint .hint-text').lang;
+  const label = $('#mode-subscriptions').textContent;
+  click('#guide-language');
+  check($('#guide-content').lang === language && $('#guide-content').innerText.includes(label)
+    && /\p{Script=Han}/u.test($('#guide-content dd').textContent) !== chinese,
+    'Guide explanations should switch language and retain the panel labels');
+  reachable('#close-guide');
+  click('#close-guide');
+  const translated = hint('board');
+  check(!visible('#filter-guide') && doc.documentElement.lang === locale && $('#mode-subscriptions').textContent === label
+    && hintLanguage() === language && translated !== active && unchanged(), 'Only explanations should switch language');
+  point('pointerover');
+  check(hintLanguage() === language && ![translated, inbox].includes(hint('board')) && unchanged(), 'Translated preview');
+  point('pointerout');
+  check(hint('board') === translated, 'Preview should restore the translated explanation');
+  click('#board-help');
+  click('#guide-language');
+  click('#close-guide');
+  check(hint('board') === active && unchanged(), 'Restore original help language');
+
+  reachable('#show-timeline');
+  click('#show-timeline');
+  placement('timeline', '#timeline-search', '#timeline-feed');
+  const all = hint('timeline');
+  input('#timeline-kind', 'reply');
+  check(hint('timeline') !== all && count('#timeline-list > article') === 2
+    && parseInt($('#timeline-summary').textContent, 10) === 2, 'Timeline reply filter');
+  await new Promise(requestAnimationFrame);
+  check(!pending.length, 'Filter help triggered an extra tool call');
 }
 
 async function batchChecks() {
@@ -403,12 +574,14 @@ async function verify(call) {
     const { data } = await call('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(output, name + '.png'), Buffer.from(data, 'base64'));
   };
-  const open = async (width, height, data) => {
+  const open = async (width, height, data, locale = 'zh-CN') => {
     await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-    await run(host, panel, data);
-    await run(initial);
+    await run(host, panel, data, locale);
+    await run(initial, locale);
   };
 
+  // Headless tabs can change activeElement without firing focusin until the tab has focus.
+  await call('Emulation.setFocusEmulationEnabled', { enabled: true });
   const data = snapshot();
   await open(1200, 800, data);
   await screenshot('tree');
@@ -442,13 +615,18 @@ async function verify(call) {
   subscribed.board.subscriptions.push({ rootId: head.rootId, agentId: reviewer.id,
     channels: ['design'], threads: [head.id] });
   subscribed.board.optOuts = [{ rootId: head.rootId, agentId: reviewer.id, channels: ['release'], threads: [] }];
-  named.notifiedPaths = [reviewer.path];
+  named.notifiedPaths = [reviewer.path, subscribed.agents[3].path];
   reply.notifiedPaths = [];
   await open(1200, 800, subscribed);
   await run(subscriptionChecks);
   await screenshot('inbox');
   await run(timelineChecks);
   await screenshot('timeline');
+
+  for (const [width, locale] of [[1200, 'en-US'], [320, 'zh-CN'], [320, 'en-US']]) {
+    await open(width, 740, subscribed, locale);
+    await run(filterHelpChecks);
+  }
 
   await open(320, 740, snapshot());
   await run(narrowChecks);
@@ -460,6 +638,11 @@ async function verify(call) {
     click('#back');
     check(visible('#threads') && !visible('#board-view'), 'Back to thread directory');
   });
+  const compact = snapshot();
+  compact.roots[0].title = '重构文档站的全文搜索并检查窄窗口中所有层级的显示与键盘导航';
+  await open(320, 430, compact);
+  await run(narrowChecks);
+  await run(() => check($('#tree-scroll').clientHeight >= 82, 'Short panels must fit at least two tree rows'));
   await open(1200, 800, snapshot(true));
   await run(largeChecks);
   await run(batchChecks);

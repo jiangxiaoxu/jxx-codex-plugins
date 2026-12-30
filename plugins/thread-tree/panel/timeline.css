@@ -53,6 +53,7 @@
   border-inline-start: 1px solid var(--line);
 }
 #timeline-list article[data-kind=notice] { --tone: #ceabfa; }
+#timeline-list article[data-kind=read] { --tone: #f2abb7; }
 #timeline-list article[data-kind=subscribe] { --tone: #91c0fd; }
 #timeline-list article[data-kind=unsubscribe] { --tone: #ebbf79; }
 #timeline-list article[data-kind=unconfirmed] { --tone: var(--muted); }
@@ -76,22 +77,27 @@
   color: var(--muted);
 }
 #timeline-list strong { font-weight: 600; color: var(--tone); }
+#timeline-list .timeline-action { min-width: 0; line-height: 1.65; }
 #timeline-list time { font-variant-numeric: tabular-nums; margin-left: auto; }
 #timeline-view .timeline-locate {
+  max-width: 100%;
   padding: 0;
   border: none;
   border-radius: 3px;
   font: 12px/1.5 var(--mono);
   color: var(--ink);
+  background: transparent;
+  text-decoration: underline var(--edge);
+  text-underline-offset: 3px;
   text-align: start;
   overflow-wrap: anywhere;
 }
-#timeline-view .timeline-locate:hover { color: var(--accent); }
-#timeline-view .timeline-locate::after { content: "\00a0↗"; color: var(--muted); }
+#timeline-view .timeline-locate.selected { color: var(--accent); background: var(--tint); font-weight: 600; }
+#timeline-view .timeline-locate:hover { color: var(--accent); text-decoration-color: currentColor; }
 #timeline-list p { margin-top: 5px; white-space: pre-wrap; max-width: 90ch; line-height: 1.6; font-size: 14px; }
 #timeline-list summary { margin-top: 5px; cursor: pointer; max-width: 90ch; }
 #timeline-view small { color: var(--muted); font-size: 12px; }
-#timeline-list small { display: block; margin-top: 5px; }
+#timeline-list small, #timeline-states small { display: block; margin-top: 5px; }
 @media (max-width: 840px) {
   #timeline-tools { grid-template-columns: minmax(0, 1fr) minmax(0, .85fr); gap: 6px; padding-top: 10px; }
   #timeline-search { grid-column: 1 / -1; }

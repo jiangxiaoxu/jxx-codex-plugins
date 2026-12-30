@@ -4,14 +4,18 @@ using static ThreadTree.Notifications;
 
 namespace ThreadTree;
 
-internal sealed class ActivityChanges(string recipient, long through)
+internal sealed partial class ActivityChanges(string recipient, long through)
 {
     // Keep the pairing across history pages, but never retain the script or output body.
-    private sealed record Call(int Subscribe, int Unsubscribe, string? Target = null,
-        string? Channel = null, Guid? Thread = null)
+    private sealed class Call(string name = "exec")
     {
-        internal int Subscribed, Unsubscribed;
+        internal readonly string Name = name;
+        internal bool Direct => Name != "exec";
         internal long? RequestedAt;
+        internal int Subscribe, Unsubscribe, Subscribed, Unsubscribed;
+        internal string? Target, Channel;
+        internal Guid? Thread;
+        internal Dictionary<ReadTarget, int>? Reads;
     }
 
     private readonly Dictionary<string, Call> pending = [];
@@ -29,6 +33,7 @@ internal sealed class ActivityChanges(string recipient, long through)
     // single diagnostic per script, separate from actual state changes.
     private void CheckResult(Call call)
     {
+        if (call.Reads is { Count: > 0 }) incomplete = true;
         bool subscribe = call.Subscribed < call.Subscribe;
         bool unsubscribe = call.Unsubscribed < call.Unsubscribe;
         if (!subscribe && !unsubscribe) return;
@@ -49,33 +54,45 @@ internal sealed class ActivityChanges(string recipient, long through)
         if (type is "custom_tool_call" or "function_call")
         {
             if (id is { Length: > 0 } && pending.Remove(id, out var previous)) CheckResult(previous);
-            if (Request(payload, type) is not { } call) return;
-            if (Field(row, "timestamp") is { ValueKind: JsonValueKind.String } time
-                && time.TryGetDateTimeOffset(out var start))
-            {
-                if (start.ToUnixTimeMilliseconds() > through) return;
-                call.RequestedAt = start.ToUnixTimeMilliseconds();
-            }
-            if (string.IsNullOrEmpty(id)) CheckResult(call);
+            long? start = Timestamp(row);
+            if (start > through || Request(payload, type) is not { } call) return;
+            call.RequestedAt = start;
+            if (string.IsNullOrWhiteSpace(id)) CheckResult(call);
             else pending[id] = call;
             return;
         }
         if (type is not ("custom_tool_call_output" or "function_call_output")
             || id is null || !pending.TryGetValue(id, out var request)
-            || (type == "function_call_output") != (request.Target is not null)) return;
+            || (type == "function_call_output") != request.Direct) return;
         pending.Remove(id);
+        if (Timestamp(row) is not long at || at > through
+            || (Present(payload, "name") && Text(payload, "name") != request.Name)
+            || (request.Direct && Present(payload, "namespace") && Text(payload, "namespace") != "collaboration"))
+        {
+            CheckResult(request);
+            return;
+        }
+        if (request.Reads is not null && at < request.RequestedAt)
+        {
+            incomplete = true;
+            request.Reads = null;
+        }
         var output = Field(payload, "output");
         if (output.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in output.EnumerateArray())
                 if (Text(item, "type") == "input_text")
-                    Record(request, row, Text(item, "text"));
+                    Record(request, at, Text(item, "text"));
         }
         else if (output.ValueKind == JsonValueKind.String)
-            Record(request, row, output.GetString());
+            Record(request, at, output.GetString());
         // A yielded, truncated or unprinted result cannot establish the remaining operations.
         CheckResult(request);
     }
+
+    private static long? Timestamp(JsonElement row) =>
+        Field(row, "timestamp") is { ValueKind: JsonValueKind.String } stamp
+            && stamp.TryGetDateTimeOffset(out var timestamp) ? timestamp.ToUnixTimeMilliseconds() : null;
 
     private Call? Request(JsonElement payload, string type)
     {
@@ -84,24 +101,36 @@ internal sealed class ActivityChanges(string recipient, long through)
         {
             // Code mode can run several tools in a cell. Its input identifies candidate
             // operations only. All event fields must come from a separate result object.
-            if (name != "exec" || Text(payload, "input") is not string input) return null;
+            if (name != "exec" || Text(payload, "namespace") is not (null or "functions")
+                || Text(payload, "input") is not string input) return null;
             return CodeOperations(input);
         }
-        if (Text(payload, "namespace") != "collaboration" || name is not ("subscribe" or "unsubscribe")
+        if (Text(payload, "namespace") != "collaboration"
+            || name is not ("subscribe" or "unsubscribe" or "read_post" or "read_thread")
             || Text(payload, "arguments") is not string arguments) return null;
         using var document = JsonDocument.Parse(arguments);
+        if (name is "read_post" or "read_thread")
+        {
+            var call = new Call(name);
+            ExpectRead(call, name == "read_thread", arguments.AsSpan().Trim());
+            return call.Reads is null ? null : call;
+        }
         var args = document.RootElement;
         string? channel = Text(args, "channel_name");
         if (!ReadThread(args, out var thread) || (channel is null) == (thread is null)) return null;
         string target = Text(args, "target_agent") ?? recipient;
         if (!target.StartsWith('/')) target = recipient + "/" + target;
-        return new Call(name == "subscribe" ? 1 : 0, name == "unsubscribe" ? 1 : 0, target, channel, thread);
+        return new Call(name)
+        {
+            Target = target, Channel = channel, Thread = thread,
+            Subscribe = name == "subscribe" ? 1 : 0, Unsubscribe = name == "unsubscribe" ? 1 : 0,
+        };
     }
 
-    private static Call? CodeOperations(ReadOnlySpan<char> input)
+    private Call? CodeOperations(ReadOnlySpan<char> input)
     {
         if (!input.Contains("tools.collaboration__", StringComparison.Ordinal)) return null;
-        int subscribe = 0, unsubscribe = 0;
+        var call = new Call();
         // A quoted example or a comment can mention exactly the same tool names.
         for (int i = 0; i < input.Length; i++)
         {
@@ -123,23 +152,31 @@ internal sealed class ActivityChanges(string recipient, long through)
             }
             else if (c == 't' && (i == 0 || !(char.IsLetterOrDigit(input[i - 1]) || input[i - 1] is '_' or '$' or '.')))
             {
-                if (Invokes(input[i..], "tools.collaboration__subscribe")) subscribe++;
-                if (Invokes(input[i..], "tools.collaboration__unsubscribe")) unsubscribe++;
+                var code = input[i..];
+                if (Invokes(code, "tools.collaboration__subscribe")) call.Subscribe++;
+                else if (Invokes(code, "tools.collaboration__unsubscribe")) call.Unsubscribe++;
+                else if (Invokes(code, "tools.collaboration__read_post")) ExpectCodeRead(call, false, code);
+                else if (Invokes(code, "tools.collaboration__read_thread")) ExpectCodeRead(call, true, code);
             }
         }
-        return subscribe + unsubscribe > 0 ? new Call(subscribe, unsubscribe) : null;
+        return call.Subscribe + call.Unsubscribe > 0 || call.Reads is not null ? call : null;
     }
 
     private static bool Invokes(ReadOnlySpan<char> input, string name) =>
         input.StartsWith(name, StringComparison.Ordinal) && input[name.Length..].TrimStart().StartsWith("(");
 
-    private void Record(Call call, JsonElement row, string? text)
+    private void Record(Call call, long at, string? text)
     {
         if (text is null || !text.AsSpan().TrimStart().StartsWith("{")) return;
         try
         {
             using var document = JsonDocument.Parse(text);
             var state = document.RootElement;
+            if (call.Reads is { Count: > 0 } reads && !state.TryGetProperty("enabled", out _))
+            {
+                RecordRead(reads, at, state);
+                return;
+            }
             // Match the complete SubscriptionState. Ignore previews, nested objects,
             // errors and unrelated text from other tools in the same cell.
             if (state.GetPropertyCount() != 5 || !state.TryGetProperty("last_message_id", out var last)
@@ -156,14 +193,11 @@ internal sealed class ActivityChanges(string recipient, long through)
             }
             if (call.Target is not null && (target != call.Target || call.Thread != thread
                 || (call.Channel is not null && call.Channel != channel))) return;
-            if (Field(row, "timestamp") is not { ValueKind: JsonValueKind.String } stamp
-                || !stamp.TryGetDateTimeOffset(out var timestamp) || Changes.Count >= 40_000)
+            if (Changes.Count >= 40_000)
             {
                 incomplete = true;
                 return;
             }
-            long at = timestamp.ToUnixTimeMilliseconds();
-            if (at > through) return;
             if (enabled) call.Subscribed++;
             else call.Unsubscribed++;
             Changes.Add((JsonNode)new JsonObject

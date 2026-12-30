@@ -12,7 +12,7 @@ internal static class Notifications
 
     internal static JsonObject Read(string home, string path, string rootId, string agentId, string recipient, long through)
     {
-        var subscriptions = new ActivityChanges(recipient, through);
+        var tools = new ActivityChanges(recipient, through);
         JsonArray items = [];
         HashSet<Guid> seen = [];
         bool partial = false, waitingForSettings = false;
@@ -56,7 +56,7 @@ internal static class Notifications
                 if (position < start) return;
             }
 
-            if (subscriptions.Changes.Count < MaxItems) subscriptions.Observe(row);
+            if (tools.Changes.Count < MaxItems) tools.Observe(row);
             else partial = true;
             if (type != "response_item" || Text(payload, "type") != "agent_message"
                 || Text(payload, "recipient") != recipient)
@@ -90,13 +90,14 @@ internal static class Notifications
         try
         {
             bool incomplete = ActivityPages.Read(home, path, rootId, agentId, recipient, Observe);
-            subscriptions.Finish();
+            tools.Finish();
             var result = new JsonObject
             {
-                ["partial"] = partial || incomplete || waitingForSettings || subscriptions.Partial,
-                ["items"] = items, ["changes"] = subscriptions.Changes,
+                ["partial"] = partial || incomplete || waitingForSettings || tools.Partial,
+                ["items"] = items, ["changes"] = tools.Changes,
             };
-            if (subscriptions.Unconfirmed.Count > 0) result["unconfirmed"] = subscriptions.Unconfirmed;
+            if (tools.Unconfirmed.Count > 0) result["unconfirmed"] = tools.Unconfirmed;
+            if (tools.Reads.Count > 0) result["reads"] = tools.Reads;
             return result;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException

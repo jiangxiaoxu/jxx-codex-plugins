@@ -37,7 +37,7 @@ internal sealed partial class Panel(string home)
             resource["text"] = Text("index.html")
                 .Replace("<!--VERSION-->", Version)
                 .Replace("<!--STYLE-->", $"<style>{Text("style.css")}\n{Text("board.css")}\n{Text("timeline.css")}</style>")
-                .Replace("<!--SCRIPT-->", $"<script>{Text("board.js")}\n{Text("timeline.js")}\n{Text("app.js")}</script>");
+                .Replace("<!--SCRIPT-->", $"<script>{Text("filters.js")}\n{Text("board.js")}\n{Text("timeline.js")}\n{Text("app.js")}</script>");
         return resource;
     }
 
@@ -64,7 +64,7 @@ internal sealed partial class Panel(string home)
             ["type"] = "string", ["minLength"] = 1,
         };
         var activity = Tool(ActivityTool, "Read board activity",
-            "Read recorded subscription changes and notifications for selected agents through the snapshot time.");
+            "Read recorded subscription changes, notification deliveries and Board retrievals for selected agents through the snapshot time.");
         JsonObject Id() => new() { ["type"] = "string", ["format"] = "uuid" };
         activity["inputSchema"]!["properties"] = new JsonObject
         {

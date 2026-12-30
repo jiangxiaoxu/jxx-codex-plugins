@@ -4,9 +4,10 @@
   let lang = navigator.language;
   const t = (en, zh) => lang.startsWith("zh") ? zh : en;
   const pageSize = 40;
-  let snapshot, board, timeline, root, focus, located, page = 0;
+  let snapshot, board, timeline, root, focus, located, page = 0, beforeSearch;
   let nodes, authors, subscriptions, unassigned, dateFormat;
   const folded = new Set();
+  const focusHistory = new Map();
   const glyphs = {
     branch: "M5 8v8q0 4 4 4h7M5 8q0 3 4 3h7M2 2h6v6H2zM16 8h6v6h-6zM16 17h6v6h-6z",
     right: "M9 5l7 7-7 7",
@@ -91,8 +92,10 @@
     const changed = item?.id !== root?.id;
     const nextFocus = !changed && focus?.id;
     const top = $("tree-scroll").scrollTop;
+    focusHistory.clear();
     if (changed) {
       folded.clear();
+      beforeSearch = null;
       located = null;
       page = 0;
       $("agent-search").value = "";
@@ -124,7 +127,6 @@
       node.size = 0;
       node.height = 0;
       node.posts = node.replies = 0;
-      node.titleForBoard = node.path || label(node);
       if (node.path) authors.set(node.path, authors.has(node.path) ? null : node);
       for (const child of node.children) {
         nodes.set(child.id, child);
@@ -132,6 +134,12 @@
       }
     }
     for (const node of queue.reverse()) {
+      node.titleForBoard = node.path || label(node);
+      if (authors.get(node.path) === null) {
+        const shortId = node.id.slice(0, 8) + "…" + node.id.slice(-8);
+        node.disambiguation = node.nickname ? node.nickname + " · " + shortId : shortId;
+        node.titleForBoard += " · " + node.disambiguation;
+      }
       if (node === root) break;
       const parent = nodes.get(node.parentId);
       parent.size += node.size + 1;
@@ -179,8 +187,11 @@
     timeline.render(data);
     $("tree-title").textContent = $("tree-title").title = root.title;
     $("project").textContent = $("project").title = root.cwd || root.id;
-    $("agent-count").textContent = root.size;
-    $("post-count").textContent = state === "ok" ? messages.length : "!";
+    $("post-count").textContent = state === "ok" ? messages.length : "—";
+    $("tree-notice").hidden = state === "ok";
+    $("tree-notice").textContent = state === "partial"
+      ? t("Board counts are incomplete.", "Board 统计仅包含可读取的部分数据。")
+      : t("Board data unavailable.", "Board 数据不可用。");
     renderTree();
     $("tree-scroll").scrollTop = changed ? 0 : top;
   }
@@ -214,31 +225,35 @@
   }
 
   function setFocus(node) {
+    focusHistory.set(focus.id, {
+      anchor: node.id, search: $("agent-search").value, branches: $("only-branches").checked, beforeSearch,
+    });
     focus = node;
     folded.delete(focus.id);
     located = null;
-    page = 0;
+    beforeSearch = null;
     $("agent-search").value = "";
     $("only-branches").checked = false;
-    renderTree();
-    $("tree-scroll").scrollTop = 0;
+    goTo(0);
   }
 
-  function locate(id) {
+  function locate(id, scope = root, restore) {
     const node = nodes.get(id);
     if (!node) return;
     showView("tree");
-    focus = root;
-    $("agent-search").value = "";
-    $("only-branches").checked = false;
+    for (let n = focus; n !== scope; n = nodes.get(n.parentId)) focusHistory.delete(n.id);
+    focusHistory.delete(scope.id);
+    focus = scope;
+    $("agent-search").value = restore?.search || "";
+    $("only-branches").checked = !!restore?.branches;
+    beforeSearch = restore?.beforeSearch;
     let branch = node;
-    while (branch !== root && branch.parentId !== root.id) {
+    while (branch !== focus && branch.parentId !== focus.id) {
       branch = nodes.get(branch.parentId);
       folded.delete(branch.id);
     }
-    page = Math.max(0, Math.floor(root.children.indexOf(branch) / pageSize));
     located = node.id;
-    renderTree();
+    renderTree(branch);
     const target = $("tree").querySelector(".located > .node .inspect");
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
@@ -252,20 +267,25 @@
     for (let node = focus; node; node = nodes.get(node.parentId)) {
       const button = el("button", "crumb", label(node));
       if (node === root) button.id = "whole-tree";
-      button.onclick = () => setFocus(node);
+      button.title = node.titleForBoard;
+      if (node === focus) button.setAttribute("aria-current", "true");
+      button.onclick = () => {
+        const back = node !== focus && focusHistory.get(node.id);
+        locate(back?.anchor || focus.id, node, back);
+      };
       if (node !== focus) trail.prepend("›");
       trail.prepend(button);
     }
   }
 
-  function row(node, open, matched, searching) {
+  function row(node, open, match, search) {
     const li = el("li", node.size ? "branch" : "");
     li.dataset.id = node.id;
     li.classList.toggle("located", node.id === located);
-    li.classList.toggle("matched", matched);
+    li.classList.toggle("matched", !!match);
     const line = el("div", "node");
     li.append(line);
-    if (node.size && node !== focus && !searching) {
+    if (node.size && node !== focus && !search) {
       const toggle = action("toggle", t("Toggle branch", "展开或折叠分支") + " " + label(node), "right");
       toggle.setAttribute("aria-expanded", open);
       line.append(toggle);
@@ -274,11 +294,22 @@
       if (node === focus) marker.replaceChildren(icon("branch"));
       line.append(marker);
     }
-    const inspect = action("inspect", (node.path || label(node)) + "\n" + node.id);
+    const parent = nodes.get(node.parentId);
+    const source = parent && t("Delegated by ", "派发者 · ") + parent.titleForBoard;
+    const inspect = action("inspect", [node.titleForBoard, source, node.id].filter(Boolean).join("\n"));
+    inspect.setAttribute("aria-haspopup", "dialog");
     const name = el("span", "name", label(node));
+    if (node.disambiguation) name.append(el("small", "", node.disambiguation));
+    let roleName = node === root ? t("Main", "主线程") : node.role;
+    if (match && !name.textContent.toLowerCase().includes(search)) {
+      const caption = match === node.id ? "ID" : match === node.nickname ? t("Nickname", "昵称")
+        : match === node.role ? t("Role", "角色") : t("Path", "路径");
+      name.append(el("small", "hit", caption + " · " + match));
+      if (match === node.role) roleName = "";
+    }
     inspect.append(name);
-    if (node.role || node === root) {
-      const role = el("span", "role", node === root ? t("Main", "主线程") : node.role);
+    if (roleName) {
+      const role = el("span", "role", roleName);
       role.dataset.role = node === root ? "root" : node.role;
       inspect.append(role);
     }
@@ -297,7 +328,7 @@
     const posts = node.posts + node.replies;
     const sub = subscriptions?.get(node.id);
     line.append(posts ? metric("posts", t("Board messages", "查看发言"), "chat", posts) : el("span", "blank-stat"));
-    line.append(sub ? metric("subscriptions", t("Following", "查看当前订阅"), "bell",
+    line.append(sub ? metric("subscriptions", t("Current subscriptions", "查看当前订阅"), "bell",
       sub.channels.length + sub.threads.length) : el("span", "blank-stat"));
     const date = el("time", "", time(node.createdAt));
     date.title = time(node.createdAt, true);
@@ -305,19 +336,20 @@
     return li;
   }
 
-  function renderTree() {
+  function renderTree(reveal) {
     if (!root) return;
     trail();
     const search = $("agent-search").value.trim().toLowerCase();
-    const matches = new Set(), visible = new Set();
+    const matches = new Map(), visible = new Set();
     const subtree = [focus];
     let branches = 0;
     for (const node of subtree) {
       for (const child of node.children) subtree.push(child);
       if (node === focus) continue;
       if (node.size) branches++;
-      if (search && [node.path, node.role, node.nickname, node.id].some(v => v?.toLowerCase().includes(search))) {
-        matches.add(node);
+      const match = search && [node.nickname, node.role, node.id, node.path].find(v => v?.toLowerCase().includes(search));
+      if (match) {
+        matches.set(node, match);
         for (let a = node; a !== focus && !visible.has(a); a = nodes.get(a.parentId)) visible.add(a);
       }
     }
@@ -325,10 +357,11 @@
     $("branches").hidden = focus.children.length <= pageSize;
     const branchFilter = $("only-branches");
     branchFilter.disabled = !!search;
-    if (search || $("branches").hidden) branchFilter.checked = false;
+    if ($("branches").hidden) branchFilter.checked = false;
     const direct = search ? focus.children.filter(n => visible.has(n))
       : branchFilter.checked ? focus.children.filter(n => n.size) : focus.children;
     const pageCount = Math.ceil(direct.length / pageSize);
+    if (reveal) page = Math.floor(direct.indexOf(reveal) / pageSize);
     page = Math.max(0, Math.min(page, pageCount - 1));
     const start = page * pageSize;
     $("pages").hidden = pageCount <= 1;
@@ -339,19 +372,33 @@
       $("prev").disabled = page === 0;
       $("next").disabled = page === pageCount - 1;
     }
-    $("tree-summary").textContent = search ? t(matches.size + " matches · ancestors included", "匹配 " + matches.size + " 个代理 · 保留上级路径")
-      : t(focus.children.length + " direct · " + focus.size + " total · " + focus.height + " levels",
-          "直属 " + focus.children.length + " 个 · 共 " + focus.size + " 个子代理 · 最深 " + focus.height + " 层");
+    $("agent-count").textContent = focus === root ? root.size : focus.size + " / " + root.size;
+    $("agent-count").title = focus === root ? t("All subagents", "全部子代理")
+      : t("Subagents in this branch / entire tree", "当前分支下级数 / 全树下级数");
+    let summary;
+    if (search) {
+      const count = matches.size === 1 ? "1 match" : matches.size + " matches";
+      summary = t(count + " · ancestors included", "匹配 " + matches.size + " 个代理 · 保留上级路径");
+    } else if (branchFilter.checked) {
+      const total = focus.size - (focus.children.length - direct.length);
+      summary = t(direct.length + " of " + focus.children.length + " direct · " + total + " total",
+        "直属分支 " + direct.length + " / " + focus.children.length + " · 共 " + total + " 个子代理");
+    } else {
+      const levels = focus.height === 1 ? "1 level" : focus.height + " levels";
+      summary = t(direct.length + " direct · " + focus.size + " total · " + levels,
+        "直属 " + direct.length + " 个 · 共 " + focus.size + " 个子代理 · 最深 " + focus.height + " 层");
+    }
+    $("tree-summary").textContent = (focus === root ? "" : t("Branch · ", "当前分支 · ")) + summary;
     $("expand-all").disabled = $("collapse-all").disabled = !branches || !!search;
     const tree = $("tree");
-    const first = row(focus, true, false, !!search);
+    const first = row(focus, true, null, search);
     const queue = [[first, direct.slice(start, start + pageSize)]];
     for (const [parent, children] of queue) {
       const list = el("ul");
       for (const child of children) {
         if (search && !visible.has(child)) continue;
         const open = !!search || !folded.has(child.id);
-        const item = row(child, open, matches.has(child), !!search);
+        const item = row(child, open, matches.get(child), search);
         list.append(item);
         if (open && child.size) queue.push([item, child.children]);
       }
@@ -359,8 +406,8 @@
     }
     tree.replaceChildren(first);
     $("tree-empty").hidden = direct.length > 0;
-    $("tree-empty").textContent = branchFilter.checked ? t("No direct agent has children.", "直属子代理均未继续派发。")
-      : search ? t("No matching agents.", "没有匹配的代理。")
+    $("tree-empty").textContent = search ? t("No matching agents.", "没有匹配的代理。")
+      : branchFilter.checked ? t("No direct agent has children.", "直属子代理均未继续派发。")
       : t("This thread has no unarchived subagents.", "该线程没有未归档的子代理。");
   }
 
@@ -399,18 +446,31 @@
   }
 
   function inspect(node) {
+    const jump = $("locate-parent");
     $("details-name").textContent = label(node);
     $("metadata").replaceChildren();
     function field(name, value) {
       if (value) $("metadata").append(el("dt", "", name), el("dd", "", value));
     }
+    const parent = nodes.get(node.parentId);
+    jump.hidden = !parent;
+    if (parent) {
+      field(t("Delegated by", "由谁派发"), parent.titleForBoard);
+      $("metadata").lastElementChild.append(" ", jump);
+      jump.onclick = () => {
+        $("details").close();
+        locate(parent.id);
+      };
+    } else $("node-actions").prepend(jump);
+    field(t("Level", "派发层级"), parent ? t("Level " + node.depth, "第 " + node.depth + " 层") : t("Main thread", "主线程"));
+    field(t("Subagents", "下级代理"), t(node.children.length + " direct · " + node.size + " total",
+      "直属 " + node.children.length + " 个 · 共 " + node.size + " 个"));
     field(t("Path", "路径"), node.path);
     field(t("Thread ID", "线程 ID"), node.id);
     if (node === root) {
       field(t("Title", "标题"), node.title);
       field(t("Project", "工作目录"), node.cwd);
     } else {
-      field(t("Parent", "上级"), nodes.get(node.parentId).path || node.parentId);
       field(t("Role", "角色"), node.role);
       field(t("Nickname", "昵称"), node.nickname);
       field(t("Model", "模型"), node.model);
@@ -427,7 +487,7 @@
         t(channels.length + " channels · " + threads.length + " discussions",
           channels.length + " 个频道 · " + threads.length + " 个讨论"));
     }
-    for (const mode of ["posts", "subscriptions", "inbox", "timeline"]) {
+    for (const mode of ["posts", "subscriptions", "inbox", "read", "timeline"]) {
       $("view-" + mode).disabled = mode !== "timeline" && $("show-levels").disabled;
       $("view-" + mode).onclick = () => {
         $("details").close();
@@ -506,7 +566,13 @@
   $("only-branches").onchange = () => goTo(0);
   $("agent-search").oninput = () => {
     located = null;
-    goTo(0);
+    if ($("agent-search").value.trim()) {
+      beforeSearch ??= page;
+      goTo(0);
+    } else {
+      goTo(beforeSearch ?? page);
+      beforeSearch = null;
+    }
   };
   $("expand-all").onclick = () => {
     folded.clear();
@@ -600,8 +666,12 @@
         localize();
         send({method: "ui/notifications/initialized"});
         connected = true;
-        board = createBoard($("board-view"), t, locate, loadActivity);
-        timeline = createTimeline($("timeline-view"), t, locate, loadActivity);
+        const help = createFilterHelp(t);
+        board = createBoard($("board-view"), t, locate, loadActivity, help, () => {
+          showView("timeline");
+          timeline.open(null);
+        });
+        timeline = createTimeline($("timeline-view"), t, locate, loadActivity, help);
         new ResizeObserver(() => {
           const main = document.querySelector("main");
           send({method: "ui/notifications/size-changed", params: {width: main.offsetWidth, height: main.offsetHeight}});
