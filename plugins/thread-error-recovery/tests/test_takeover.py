@@ -1,4 +1,6 @@
+import sqlite3
 import time
+from contextlib import closing
 from uuid import uuid4
 
 from support import Harness, Peer, TIMEOUT
@@ -27,12 +29,28 @@ class TakeoverTests(Harness):
         self.notify(old, self.thread)
         self.serve(old, "pending")
 
+        state = self.home / "state" / "plugins" / "thread-error-recovery"
+        database, = state.glob("watcher-*.sqlite")
+
+        def check_watcher_state():
+            self.assertFalse(list(state.glob("watcher-*.json")))
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+                expected = [(self.thread, self.failure)]
+                self.assertEqual(db.execute("SELECT thread, failure FROM pending").fetchall(), expected)
+                self.assertEqual(db.execute("SELECT thread, turn FROM recent").fetchall(), expected)
+
+        check_watcher_state()
+        self.assertEqual(self.status(successor)["statistics"]["total"], 1)
+        self.assertEqual(self.control(successor, "resetStats")["statistics"]["total"], 0)
+        check_watcher_state()
+
         upgraded = self.start(current)
         new = self.accept()
         upgraded_state = self.status(upgraded)
         self.assertNotEqual(upgraded_state["pid"], old_pid)
         self.assertEqual(upgraded_state["version"], "0.1.10")
         self.assertEqual(self.status(successor)["pid"], upgraded_state["pid"])
+        check_watcher_state()
         # The new listener must resume the pending check without another notification.
         self.serve(new, "completed")
 

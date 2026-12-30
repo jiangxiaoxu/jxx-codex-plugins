@@ -63,24 +63,27 @@
     dl div + div { border-left: 1px solid var(--line); }
     dd, time, #updated { font-variant-numeric: tabular-nums; }
     dd { font-size: 1.5rem; font-weight: 600; }
-    .workspace { display: grid; grid-template-columns: 34% 1fr; border: 1px solid var(--line); border-radius: 11px; }
-    .workspace > * { min-width: 0; }
-    nav { border-right: 1px solid var(--line); }
-    h3 { font-size: 1rem; margin: 0; padding: 12px; border-bottom: 1px solid var(--line); }
-    #chats, #threads { max-height: clamp(175px, 40vh, 520px); overflow: auto; padding: 6px; }
-    #chats button, .thread { width: 100%; padding: 9px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; border: none; text-align: left; }
-    #chats button[aria-current] { background: var(--color-background-info, color-mix(in srgb, var(--ink) 12%, transparent)); }
-    .thread + .thread { border-top: 1px solid var(--line); }
-    .thread p { grid-column: 1 / -1; }
-    .count { font-weight: 600; font-variant-numeric: tabular-nums; }
+    #breakdown { max-height: clamp(260px, 52vh, 650px); overflow: auto; border: 1px solid var(--line); border-radius: 11px; }
+    details + details, .thread { border-top: 1px solid var(--line); }
+    summary, .thread { display: grid; align-items: baseline; gap: 3px 10px; padding: 11px 14px; }
+    summary { grid-template-columns: auto minmax(0, 1fr) auto; cursor: pointer; }
+    summary::before { content: ""; width: 6px; height: 6px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+    details[open] summary::before { transform: translateY(-2px) rotate(45deg); }
+    details[open] summary, summary:hover { background: var(--surface); }
+    summary:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; }
+    summary code { grid-column: 2 / -1; margin: 0; }
+    details[open] summary code { display: none; }
+    summary small { grid-column: 2 / -1; color: var(--muted); }
+    .thread { padding-left: 32px; grid-template-columns: minmax(0, 1fr) auto; }
+    .thread code, .thread p { grid-column: 1 / -1; margin: 0; }
+    .path { font-family: var(--font-mono, monospace); }
+    .count { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
     dialog { max-width: min(92vw, 370px); color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
     dialog::backdrop { background: #0005; }
     dialog p { margin: 10px 0 18px; }
     dialog .actions { justify-content: flex-end; }
     @media (max-width: 560px) {
-      .workspace { grid-template-columns: 1fr; }
-      nav { border: none; border-bottom: 1px solid var(--line); }
-      #chats { max-height: 160px; }
+      dl { flex-wrap: wrap; row-gap: 8px; }
       dl div { padding: 0 7px; }
       dt { font-size: .83rem; }
     }
@@ -138,16 +141,7 @@
       <div id="unclassified" hidden><dt>Unknown</dt><dd id="unknown">—</dd></div>
     </dl>
     <p id="no-errors" hidden>No failed turns recorded.</p>
-    <div id="breakdown" class="workspace" hidden>
-      <nav aria-labelledby="chats-heading">
-        <h3 id="chats-heading">Chats</h3>
-        <div id="chats"></div>
-      </nav>
-      <section aria-labelledby="selected-chat">
-        <h3 id="selected-chat"></h3>
-        <div id="threads"></div>
-      </section>
-    </div>
+    <div id="breakdown" hidden></div>
   </section>
   <section aria-labelledby="activity">
     <div class="row"><h2 id="activity">Recent activity</h2><span id="updated"></span></div>
@@ -246,6 +240,7 @@
     return el;
   }
 
+  const threadLabels = new Map();
   function historyRows(events) {
     const key = JSON.stringify(events);
     if (key === lastHistory) return;
@@ -264,34 +259,51 @@
       time.title = date.toLocaleString();
       time.dateTime = date.toISOString();
       if (item.detail) append(body, "p", item.detail);
-      if (item.threadId) append(body, "code", item.threadId);
+      if (item.threadId) {
+        const label = threadLabels.get(item.threadId);
+        if (label) append(body, "p", label);
+        append(body, "code", item.threadId);
+      }
     }
   }
 
-  let selectedChat, lastStatistics;
-  function showChat(chat) {
-    if (selectedChat !== chat.id) $("threads").scrollTop = 0;
-    selectedChat = chat.id;
-    $("chats").querySelector("[aria-current]")?.removeAttribute("aria-current");
-    chat.button.setAttribute("aria-current", "true");
-    $("selected-chat").textContent = chat.name;
-    $("selected-chat").title = chat.id;
-    $("threads").replaceChildren();
+  let lastStatistics;
+  function addChat(chat, open) {
+    const group = append($("breakdown"), "details", "");
+    group.open = open;
+    const summary = append(group, "summary", "");
+    summary.dataset.chat = chat.id;
+    append(summary, "strong", chat.name);
+    append(summary, "span", chat.count.toLocaleString() + (chat.count === 1 ? " error" : " errors")).className = "count";
+    if (chat.name !== chat.id) append(summary, "code", chat.id);
+    append(summary, "small", "Last error " + new Date(chat.lastAt).toLocaleString());
+
     const kinds = {main: "Main thread", subagent: "Subagent", unknown: "Unknown"};
     for (const item of chat.rows) {
-      const row = append($("threads"), "div", "");
+      const path = item.kind === "main" ? "/root" : item.agentPath;
+      const name = item.name !== item.threadId && item.name !== path && item.name !== chat.name ? item.name : "";
+      const row = append(group, "div", "");
       row.className = "thread";
-      append(row, "strong", item.name || item.threadId).title = item.threadId;
+      const heading = append(row, "strong", path || name || kinds[item.kind]);
+      if (path) heading.className = "path";
       append(row, "span", item.count.toLocaleString()).className = "count";
-      const last = item.lastAt ? " · Last error " + new Date(item.lastAt).toLocaleString() : "";
-      append(row, "p", kinds[item.kind] + last);
+      const detail = [];
+      if (path || name) detail.push(kinds[item.kind]);
+      if (path && name) detail.push(name);
+      if (item.lastAt) detail.push("Last error " + new Date(item.lastAt).toLocaleString());
+      if (detail.length) append(row, "p", detail.join(" · "));
+      append(row, "code", item.threadId);
+      threadLabels.set(item.threadId, [chat.name !== chat.id && chat.name, path, name].filter(Boolean).join(" · "));
     }
+    return summary;
   }
 
   function statistics(stats) {
     const key = JSON.stringify(stats ?? null);
     if (key === lastStatistics) return;
     lastStatistics = key;
+    threadLabels.clear();
+    lastHistory = undefined;
     $("stats-error").textContent = stats?.error || "";
     $("stats-error").hidden = !stats?.error;
     $("since").textContent = stats?.since ? "Since " + new Date(stats.since).toLocaleString() : "";
@@ -302,9 +314,9 @@
     const chats = new Map();
     for (const item of stats?.rows ?? []) {
       const id = item.rootId || item.threadId;
-      if (!chats.has(id)) chats.set(id, {id, rows: [], count: 0});
+      if (!chats.has(id)) chats.set(id, {id, rows: [], count: 0, lastAt: item.lastAt});
       const chat = chats.get(id);
-      chat.name ||= item.chatName || (item.kind === "main" && item.name);
+      chat.name ||= item.chatName || (item.kind !== "subagent" && item.name);
       chat.count += item.count;
       if (item.kind === "main") chat.rows.unshift(item);
       else chat.rows.push(item);
@@ -312,25 +324,17 @@
     $("breakdown").hidden = !chats.size;
     $("no-errors").hidden = stats?.total !== 0 || !!stats.error;
     const focusedChat = document.activeElement?.dataset.chat;
-    $("chats").replaceChildren();
-    if (!chats.size) {
-      selectedChat = undefined;
-      $("threads").replaceChildren();
-      $("selected-chat").textContent = $("selected-chat").title = "";
-      return;
-    }
+    const previous = $("breakdown").querySelectorAll("details");
+    const expanded = new Set([...previous].filter(group => group.open).map(group => group.firstElementChild.dataset.chat));
+    $("breakdown").replaceChildren();
+    // Statistics arrive newest first, so the first row sets each chat's last error time.
     for (const chat of chats.values()) {
-      chat.name ||= chat.id;
+      chat.name ||= chat.rows.find(item => item.threadId === chat.id)?.name || chat.id;
       if (!chat.rows.some(item => item.threadId === chat.id) && chat.rows.some(item => item.kind === "subagent"))
-        chat.rows.unshift({kind: "main", name: chat.name, threadId: chat.id, count: 0});
-      const button = chat.button = append($("chats"), "button", "");
-      button.dataset.chat = button.title = chat.id;
-      append(button, "span", chat.name);
-      append(button, "span", chat.count.toLocaleString()).className = "count";
-      button.onclick = () => showChat(chat);
+        chat.rows.unshift({kind: "main", threadId: chat.id, count: 0});
+      const summary = addChat(chat, previous.length ? expanded.has(chat.id) : !$("breakdown").childElementCount);
+      if (focusedChat === chat.id) summary.focus({preventScroll: true});
     }
-    showChat(chats.get(selectedChat) ?? chats.values().next().value);
-    chats.get(focusedChat)?.button.focus({preventScroll: true});
   }
 
   function render(state) {

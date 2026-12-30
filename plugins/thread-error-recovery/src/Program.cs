@@ -7,6 +7,7 @@ try
 {
     if (args is not ([] or ["--daemon"] or ["--daemon", "--home", _]))
         return 2;
+    SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
     var home = args.Length == 3 ? args[2] : Environment.GetEnvironmentVariable("CODEX_HOME");
     if (string.IsNullOrWhiteSpace(home))
         home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");

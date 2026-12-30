@@ -1,124 +1,142 @@
-using System.Diagnostics;
-using System.Text.Json;
+using static ThreadErrorRecovery.LocalStore;
 using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
 
 namespace ThreadErrorRecovery;
 
-// Both the panel host (including while stopped) and listener may update this
-// file. Serialize the short read/modify/replace operation across processes.
 internal sealed class Statistics(string home)
 {
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-    private static readonly int Session = Process.GetCurrentProcess().SessionId;
-    private readonly string path = Path.Combine(home, "state", "plugins", "thread-error-recovery", $"statistics-{Session}.json");
+    private readonly string path = DatabasePath(home, "statistics");
 
-    private JsonObject Access(Func<JsonObject, bool> change)
+    private SqliteConnection Open()
     {
-        using var mutex = new Mutex(false, @"Local\ThreadErrorRecoveryStats-" +
-            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path.ToUpperInvariant()))));
-        try { if (!mutex.WaitOne(1500)) throw new TimeoutException(); }
-        catch (AbandonedMutexException) { }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, DefaultTimeout = 2 }.ToString());
         try
         {
-            bool exists = File.Exists(path);
-            var data = exists ? JsonNode.Parse(File.ReadAllBytes(path))!.AsObject() :
-                new JsonObject { ["since"] = Now, ["threads"] = new JsonObject(), ["ignored"] = new JsonObject() };
-            if (change(data) || !exists)
+            db.Open();
+            using var version = db.CreateCommand();
+            version.CommandText = "PRAGMA user_version";
+            if ((long)version.ExecuteScalar()! == 0)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                string temp = path + ".tmp";
-                using (var stream = File.Create(temp))
-                using (var writer = new Utf8JsonWriter(stream))
-                    data.WriteTo(writer);
-                File.Move(temp, path, true);
+                // The panel and listener can race on the very first open.
+                using var tx = db.BeginTransaction();
+                using var check = Command(tx, "PRAGMA user_version");
+                if ((long)check.ExecuteScalar()! == 0) Initialize(tx);
+                tx.Commit();
             }
-            return data;
+            return db;
         }
-        finally { mutex.ReleaseMutex(); }
+        catch { db.Dispose(); throw; }
+    }
+
+    private static void Initialize(SqliteTransaction tx)
+    {
+        Execute(tx, """
+            CREATE TABLE period(since INTEGER NOT NULL, reset INTEGER NOT NULL);
+            CREATE TABLE threads(
+                id TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'unknown',
+                chat_name TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', agent_path TEXT NOT NULL DEFAULT '',
+                count INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE turns(thread TEXT NOT NULL, turn TEXT NOT NULL, at INTEGER NOT NULL,
+                PRIMARY KEY(thread,turn)) WITHOUT ROWID;
+            CREATE INDEX recent_turns ON turns(at);
+            CREATE TABLE ignored(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+            PRAGMA user_version=1;
+            """);
+        Execute(tx, "INSERT INTO period VALUES($since,0)", ("$since", Now));
+    }
+
+    private static void AddTurn(SqliteTransaction tx, string thread, string turn, long at)
+    {
+        if (Execute(tx, "INSERT OR IGNORE INTO turns VALUES($thread,$turn,$at)",
+            ("$thread", thread), ("$turn", turn), ("$at", at)) == 0) return;
+        Execute(tx, """
+            INSERT INTO threads(id,root,count,last_at) VALUES($thread,$thread,1,$at)
+            ON CONFLICT(id) DO UPDATE SET count=count+1, last_at=max(last_at,$at)
+            """, ("$thread", thread), ("$at", at));
+    }
+
+    private static void Label(SqliteTransaction tx, string thread, JsonObject identity)
+    {
+        string Field(string key) => identity[key]?.GetValue<string>() ?? "";
+        Execute(tx, """
+            UPDATE threads SET root=$root, kind=$kind,
+                chat_name=coalesce(nullif($chat,''),chat_name),
+                name=coalesce(nullif($name,''),name),
+                agent_path=coalesce(nullif($path,''),agent_path)
+            WHERE id=$thread
+            """, ("$root", Field("rootId")), ("$kind", Field("kind")), ("$chat", Field("chatName")),
+            ("$name", Field("name")), ("$path", Field("agentPath")), ("$thread", thread));
     }
 
     internal void Record(string thread, string? turn, JsonObject? identity, long? completedAt, long? observedAt)
     {
-        Access(data =>
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        if (turn != null)
         {
-            var threads = data["threads"]!.AsObject();
-            var ignored = data["ignored"]!.AsObject();
-            long now = Now;
-            long since = data["since"]!.GetValue<long>();
-            if (data["reset"] != null && (observedAt < since || completedAt < since / 1000)) return false;
-            if (turn != null && ignored[thread + "/" + turn]?.GetValue<long>() > now) return false;
-            if (threads[thread] is not JsonObject row)
-            {
-                if (turn == null) return false;
-                threads[thread] = row = new JsonObject
-                {
-                    ["threadId"] = thread, ["rootId"] = thread, ["kind"] = "unknown",
-                    ["name"] = "", ["chatName"] = "", ["turns"] = new JsonObject(),
-                };
-            }
-            var turns = row["turns"]!.AsObject();
-            bool added = turn != null && !turns.ContainsKey(turn);
-            if (added)
-            {
-                turns[turn!] = now;
-                row["lastAt"] = now;
-            }
-            bool changed = false;
-            if (identity != null)
-                foreach (var (key, value) in identity)
-                    if (value?.GetValue<string>() is { Length: > 0 } label && row[key]?.GetValue<string>() != label)
-                    {
-                        row[key] = label;
-                        changed = true;
-                    }
-            return added || changed;
-        });
+            using var blocked = Command(tx, """
+                SELECT (reset AND ($observed < since OR $completed < since / 1000))
+                    OR EXISTS(SELECT 1 FROM ignored WHERE id=$id AND expires>$now) FROM period
+                """, ("$observed", observedAt ?? long.MaxValue), ("$completed", completedAt ?? long.MaxValue),
+                ("$id", thread + "/" + turn), ("$now", Now));
+            if ((long)blocked.ExecuteScalar()! != 0) return;
+            AddTurn(tx, thread, turn, Now);
+        }
+        if (identity != null) Label(tx, thread, identity);
+        tx.Commit();
     }
 
     internal JsonObject Snapshot(bool reset)
     {
         try
         {
-            var data = Access(state =>
-            {
-                if (!reset) return false;
-                long now = Now;
-                var threads = state["threads"]!.AsObject();
-                var ignored = state["ignored"]!.AsObject();
-                // Keep only short-lived duplicate protection for in-flight checks.
-                foreach (var key in ignored.Where(p => p.Value!.GetValue<long>() <= now).Select(p => p.Key).ToArray())
-                    ignored.Remove(key);
-                foreach (var (thread, row) in threads)
-                    foreach (var (id, at) in row!["turns"]!.AsObject())
-                        if (at!.GetValue<long>() + 300_000 > now)
-                            ignored[thread + "/" + id] = at.GetValue<long>() + 300_000;
-                threads.Clear();
-                state["since"] = now;
-                state["reset"] = true;
-                return true;
-            });
+            using var db = Open();
+            using var tx = db.BeginTransaction(deferred: !reset);
+            if (reset)
+                Execute(tx, """
+                    DELETE FROM ignored WHERE expires <= $now;
+                    INSERT OR REPLACE INTO ignored SELECT thread || '/' || turn, at + 300000
+                        FROM turns WHERE at > $now - 300000;
+                    DELETE FROM turns;
+                    DELETE FROM threads;
+                    UPDATE period SET since=$now, reset=1;
+                    """, ("$now", Now));
+            using var since = Command(tx, "SELECT since FROM period");
             var rows = new JsonArray();
             var result = new JsonObject
             {
-                ["since"] = data["since"]!.GetValue<long>(), ["rows"] = rows,
-                ["total"] = 0, ["main"] = 0, ["subagent"] = 0, ["unknown"] = 0,
+                ["since"] = (long)since.ExecuteScalar()!, ["rows"] = rows,
+                ["total"] = 0L, ["main"] = 0L, ["subagent"] = 0L, ["unknown"] = 0L,
             };
-            var records = data["threads"]!.AsObject();
+            using var cmd = Command(tx, """
+                SELECT id,root,kind,chat_name,name,agent_path,count,last_at FROM threads ORDER BY last_at DESC,id
+                """);
             var names = new Dictionary<string, string>();
-            foreach (var row in records.Select(p => p.Value!.AsObject()).OrderByDescending(r => r["lastAt"]!.GetValue<long>()))
+            using (var reader = cmd.ExecuteReader())
             {
-                string kind = row["kind"]!.GetValue<string>();
-                int count = row["turns"]!.AsObject().Count;
-                row.Remove("turns");
-                row["count"] = count;
-                string root = row["rootId"]!.GetValue<string>();
-                if (row["chatName"]!.GetValue<string>() is { Length: > 0 } name) names.TryAdd(root, name);
-                result[kind] = result[kind]!.GetValue<int>() + count;
-                result["total"] = result["total"]!.GetValue<int>() + count;
-                rows.Add(row.DeepClone());
+                while (reader.Read())
+                {
+                    string root = reader.GetString(1), kind = reader.GetString(2);
+                    long count = reader.GetInt64(6);
+                    if (reader.GetString(3) is { Length: > 0 } title) names.TryAdd(root, title);
+                    result[kind] = result[kind]!.GetValue<long>() + count;
+                    result["total"] = result["total"]!.GetValue<long>() + count;
+                    rows.Add((JsonNode)new JsonObject
+                    {
+                        ["threadId"] = reader.GetString(0), ["rootId"] = root, ["kind"] = kind,
+                        ["name"] = reader.GetString(4), ["agentPath"] = reader.GetString(5),
+                        ["count"] = count, ["lastAt"] = reader.GetInt64(7),
+                    });
+                }
             }
+            tx.Commit();
             foreach (var row in rows)
-                if (names.TryGetValue(row!["rootId"]!.GetValue<string>(), out var name)) row["chatName"] = name;
+                row!["chatName"] = names.GetValueOrDefault(row["rootId"]!.GetValue<string>(), "");
+            if (rows.Count > 0) ThreadLabels.Enrich(home, rows);
             return result;
         }
         catch (Exception error)

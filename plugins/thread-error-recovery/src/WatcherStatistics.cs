@@ -42,8 +42,9 @@ internal sealed partial class Watcher
         JsonObject info, CancellationToken stop)
     {
         var spawn = Spawn(info);
+        string? path = Text(info["agentPath"]) ?? Text(spawn?["agent_path"]);
         string? name = Text(info["agentNickname"]) ?? Text(spawn?["agent_nickname"]) ??
-            Text(spawn?["agent_path"]) ?? Text(info["name"]) ?? Text(info["agentRole"]) ?? Text(spawn?["agent_role"]);
+            Text(info["name"]) ?? Text(info["agentRole"]) ?? Text(spawn?["agent_role"]);
         string root = thread;
         string? title = null;
         var seen = new HashSet<string> { thread };
@@ -73,7 +74,7 @@ internal sealed partial class Watcher
         }
         return new JsonObject
         {
-            ["rootId"] = root, ["chatName"] = title, ["name"] = name, ["kind"] = "subagent",
+            ["rootId"] = root, ["chatName"] = title, ["name"] = name, ["agentPath"] = path, ["kind"] = "subagent",
         };
     }
 }

@@ -1,11 +1,34 @@
+import ctypes
+import os
 import select
+import sqlite3
 import time
+from contextlib import closing
 from uuid import uuid4
 
 from support import Harness, TIMEOUT
 
 
 class StatisticsTests(Harness):
+    def statistics_path(self):
+        session = ctypes.c_ulong()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return self.home / "state" / "plugins" / "thread-error-recovery" / f"statistics-{session.value}.sqlite"
+
+    def test_unreadable_watcher_is_reported_and_preserved(self):
+        stats = self.statistics_path()
+        stats.parent.mkdir(parents=True, exist_ok=True)
+        watcher = stats.with_name(stats.name.replace("statistics-", "watcher-"))
+        content = b"unreadable database" * 64
+        watcher.write_bytes(content)
+        client = self.start()
+        state = self.status(client, "disconnected")
+        self.assertIn(watcher.name, state["message"])
+        self.assertEqual(state["statistics"]["total"], 0)
+        self.assertEqual(watcher.read_bytes(), content)
+
     def test_passive_counts_and_reset(self):
         client = self.start()
         peer = self.accept()
@@ -61,6 +84,25 @@ class StatisticsTests(Harness):
         child_turn = str(uuid4())
         first = observe(child, child_turn, status_only=True)
         counts(first, 1, 0, 1)
+        database = self.statistics_path()
+        self.assertFalse(database.with_suffix(".json").exists())
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchall(), [("ok",)])
+            self.assertGreater(db.execute("PRAGMA page_count").fetchone()[0], 1)
+
+        index = self.home / "state_5.sqlite"
+        with closing(sqlite3.connect(index)) as db:
+            db.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, agent_nickname TEXT, agent_path TEXT)")
+            db.executemany("INSERT INTO threads VALUES(?,?,?,?)", [
+                (root, "更新的聊天名", None, None), (child, None, "新名字", "/root/task")])
+            db.commit()
+        original = index.read_bytes()
+        current, = self.status(client)["statistics"]["rows"]
+        self.assertEqual((current["chatName"], current["name"], current["agentPath"]),
+                         ("更新的聊天名", "新名字", "/root/task"))
+        self.assertEqual(index.read_bytes(), original)
+        index.rename(index.with_suffix(".offline"))
+        self.assertEqual(self.status(client)["statistics"], first)
         stats = observe(root, str(uuid4()))
         counts(stats, 2, 1, 1)
         main, agent = stats["rows"]
@@ -71,7 +113,10 @@ class StatisticsTests(Harness):
             self.assertGreaterEqual(row["lastAt"], stats["since"])
         self.assertGreaterEqual(main["lastAt"], agent["lastAt"])
         self.assertEqual((main["threadId"], main["kind"]), (root, "main"))
+        self.assertEqual(main["name"], "测试对话")
         self.assertEqual((agent["threadId"], agent["kind"], agent["name"]), (child, "subagent", "Ada"))
+        self.assertTrue(self.statistics_path().is_file())
+        self.assertFalse(self.statistics_path().with_suffix(".json").exists())
 
         self.control(client, "restart")
         peer.expect_closed()
@@ -97,8 +142,19 @@ class StatisticsTests(Harness):
         self.assertEqual(self.control(client, "resetStats")["status"], "stopped")
         self.assert_standby()
         self.control(client, "start")
-        self.accept()
+        peer = self.accept()
         counts(self.status(client)["statistics"], 0, 0, 0)
+
+        nested = str(uuid4())
+        threads[nested] = {"id": nested, "source": {"subAgent": {"thread_spawn": {
+            "parent_thread_id": child, "agent_nickname": "嵌套助手", "agent_path": "/root/ada/helper",
+        }}}}
+        stats = observe(nested, str(uuid4()))
+        counts(stats, 1, 0, 1)
+        row, = stats["rows"]
+        self.assertEqual((row["threadId"], row["name"]), (nested, "嵌套助手"))
+        self.assertEqual(row["agentPath"], "/root/ada/helper")
+        self.assertEqual((row["rootId"], row["chatName"]), (root, "测试对话"))
 
     def test_reset_during_status_check(self):
         client = self.start()

@@ -8,11 +8,20 @@ Install **Thread Memory** first. On Windows x64, open **Thread Error Recovery** 
 
 The panel counts distinct failed turns with the `cyberPolicy` error observed by the listener. The total includes main threads, subagents and any threads whose identity could not be verified. These counts measure errors, even when the listener skips recovery. Only eligible main threads can be recovered. Repeated notifications for the same thread and turn count once.
 
-Select a chat to see each thread’s name, count and last error time. The listener uses thread titles and agent nicknames, follows parent links for nested agents and falls back to identifiers when metadata is unavailable. Names reflect the last available lookup. A chat can show zero main-thread errors when only a subagent failed.
+Chats appear in order of last error, with the newest expanded by default. Expand a chat to see the main thread and each affected subagent, their counts, names, available agent paths, full selectable thread IDs and last error times. The listener follows parent links for nested agents. A chat can show zero main-thread errors when only a subagent failed.
 
 **Reset statistics** asks for confirmation and clears counts for all chats, even while stopped. It leaves the activity list, listener settings and pending recovery checks intact. Counts survive listener restarts. There is no historical backfill.
 
-[Statistics.cs](../plugins/thread-error-recovery/src/Statistics.cs) stores thread and turn IDs, names and timestamps in `statistics-<session>.json` beside the watcher state. Recent turn IDs remain excluded for five minutes after observation to suppress duplicate notifications across a reset. [WatcherStatistics.cs](../plugins/thread-error-recovery/src/WatcherStatistics.cs) resolves display names and chat membership from the app server.
+[WatcherStatistics.cs](../plugins/thread-error-recovery/src/WatcherStatistics.cs) saves names and paths supplied by the app server. [ThreadLabels.cs](../plugins/thread-error-recovery/src/ThreadLabels.cs) looks up the displayed thread and root IDs in the local Codex thread index in read-only mode. If that index is unavailable, the panel uses saved labels and falls back to IDs.
+
+## Local storage
+
+The plugin uses Windows SQLite. Each Windows session ID has two databases under `$CODEX_HOME/state/plugins/thread-error-recovery/`.
+
+- [Statistics.cs](../plugins/thread-error-recovery/src/Statistics.cs) maintains per-thread totals, labels and distinct turn IDs in `statistics-<session>.sqlite`. Each new turn updates its thread total in the same transaction. After a reset, recent turn IDs are excluded for five minutes from their original observation to suppress duplicates.
+- [WatcherState.cs](../plugins/thread-error-recovery/src/WatcherState.cs) commits pending checks and recent attempts together in `watcher-<session>.sqlite`. This separate checkpoint survives statistics resets and listener handoffs.
+
+Version 0.1.13 starts with fresh databases. It does not read or remove earlier JSON files.
 
 ## Startup and recovery
 
@@ -29,7 +38,7 @@ Pending checks and recent attempts live under `$CODEX_HOME/state/plugins/thread-
 
 ## Build and validate
 
-Use the .NET 10 SDK or later with Windows x64 Native AOT build tools. Run from the repository root. The build embeds the HTML and sidebar icon. Copy only the executable into the package. Keep the packaged third-party notices aligned with the runtime and Tomlyn versions.
+Use the .NET 10 SDK or later with Windows x64 Native AOT build tools. Run from the repository root. The build embeds the HTML and sidebar icon. Copy only the executable into the package. Keep the packaged third-party notices aligned with the runtime, SQLite provider and Tomlyn versions.
 
 ```powershell
 $plugin = 'plugins/thread-error-recovery'

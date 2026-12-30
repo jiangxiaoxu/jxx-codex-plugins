@@ -18,7 +18,7 @@ internal sealed partial class Watcher
     {
         this.home = home;
         this.report = report;
-        path = StatePath(home);
+        path = LocalStore.DatabasePath(home, "watcher");
         statistics = new Statistics(home);
     }
 
@@ -51,7 +51,10 @@ internal sealed partial class Watcher
             {
                 if (stop.IsCancellationRequested)
                     return;
-                report("disconnected", "", $"Disconnected ({error.GetType().Name}). Retrying in 3 seconds.");
+                string reason = !loaded || error is Microsoft.Data.Sqlite.SqliteException
+                    ? $"Watcher database {Path.GetFileName(path)} unavailable"
+                    : "Disconnected";
+                report("disconnected", "", $"{reason} ({error.GetType().Name}). Retrying in 3 seconds.");
             }
             try { await Task.Delay(3000, stop); }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
