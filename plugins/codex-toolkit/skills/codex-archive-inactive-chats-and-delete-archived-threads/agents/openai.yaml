@@ -1,0 +1,7 @@
+interface:
+  display_name: "Codex 归档与清理会话"
+  short_description: "预览并批量归档闲置会话，或永久删除没有外部引用的已归档会话"
+  default_prompt: "使用 $codex-toolkit:codex-archive-inactive-chats-and-delete-archived-threads 只预览闲置超过 14 天的会话，按工作区列出候选项，不归档或删除任何会话。"
+
+policy:
+  allow_implicit_invocation: false

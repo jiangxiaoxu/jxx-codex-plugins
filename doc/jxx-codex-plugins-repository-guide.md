@@ -12,6 +12,7 @@ This repository is a local Codex plugin marketplace. It has no root-level packag
 | `thread-memory` | `plugins/thread-memory/src/`, `cli/`, `hooks/`, `imaging/`, `panel/`, and `skills/thread-memory/` | Package the Windows x64 Native AOT binaries, run the C# verification scripts, and validate the skill and plugin manifest. |
 | `thread-tree` | `plugins/thread-tree/src/`, `panel/`, `.mcp.json`, and `tests/` | Publish the Windows x64 Native AOT executable, run the isolated snapshot and browser tests and validate the manifest. |
 | `thread-error-recovery` | `plugins/thread-error-recovery/src/`, `panel/`, `.mcp.json`, and `tests/` | Publish the Windows x64 Native AOT executable, run the isolated integration tests and validate the manifest. |
+| `codex-toolkit` | `plugins/codex-toolkit/skills/`, `scripts/`, and `tests/` | Run the isolated Python tests and validate all three skills and the plugin manifest. |
 
 For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, marketplace entry, and root README inventory aligned when plugin identity, placement, or availability changes.
 
@@ -20,6 +21,7 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Change | Inspect first |
 | --- | --- |
 | Skill trigger, routing, or agent UX | Plugin manifest, `SKILL.md`, `agents/openai.yaml`, and skill validator. |
+| Chat titles, account limits and local chat maintenance | [Codex Toolkit](codex-toolkit.md) uses the skills' Python entrypoints, a shared App Server client in `scripts/codex_stdio.py` and isolated test fixtures. |
 | Plugin identity, metadata, or marketplace inventory | Plugin manifest, `.agents/plugins/marketplace.json`, root README, and repository inventory. |
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
 | MCP connection sharing, startup work or increasing process counts | [Shared stdio connections](codex-mcp-apps.md#share-local-stdio-connections) and [Windows process diagnostics](codex-mcp-apps.md#diagnose-process-growth-on-windows). |
@@ -51,6 +53,18 @@ If the installed plugin-creator lacks `validate_plugin.py`, the compatibility va
 ```text
 python <skill-creator>/scripts/quick_validate.py <plugin-skill-directory>
 python <plugin-creator>/scripts/validate_plugin.py <plugin-directory>
+```
+
+### `codex-toolkit`
+
+From the repository root in PowerShell, set `$skillValidator` and `$pluginValidator` to the two script paths above. See [Codex Toolkit](codex-toolkit.md#验证) for dependencies and encoding checks.
+
+```powershell
+python -X utf8 -B -m unittest discover -s plugins/codex-toolkit/tests -p "test_*.py" -v
+Get-ChildItem -Directory plugins/codex-toolkit/skills | ForEach-Object {
+    python -X utf8 -B $skillValidator $_.FullName
+}
+python -X utf8 -B $pluginValidator plugins/codex-toolkit
 ```
 
 ### `context-window-rollover-reminder`

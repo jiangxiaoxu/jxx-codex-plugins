@@ -1,0 +1,7 @@
+interface:
+  display_name: "Codex 重命名当前会话"
+  short_description: "按指定标题重命名当前会话，或根据最近的对话自动拟定标题"
+  default_prompt: "使用 $codex-toolkit:codex-rename-chat-thread-title 根据最近的对话内容重命名当前会话。"
+
+policy:
+  allow_implicit_invocation: true

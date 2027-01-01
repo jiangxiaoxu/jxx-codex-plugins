@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex 查询额度与重置时间"
+  short_description: "查看当前账号各周期的已用和剩余额度百分比，以及下次重置时间"
+  default_prompt: "使用 $codex-toolkit:codex-check-usage-limits-and-reset-time 查询我的 Codex 还剩多少额度，什么时候重置。"
