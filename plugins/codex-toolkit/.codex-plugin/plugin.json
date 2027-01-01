@@ -1,6 +1,6 @@
 {
   "name": "codex-toolkit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "在 Codex 中重命名当前会话、查询账号额度与重置时间，或按需归档和清理会话。",
   "author": { "name": "jiangxiaoxu" },
   "skills": "./skills/",
@@ -8,7 +8,7 @@
   "interface": {
     "displayName": "Codex 工具箱",
     "shortDescription": "重命名会话、查询额度、归档与清理会话",
-    "longDescription": "安装后可分别调用三个技能。根据对话内容或指定标题重命名当前会话，查询当前账号的剩余额度和本地重置时间，或手动预览并归档闲置会话。永久删除已归档会话需要明确请求。适用于 Windows x64，需要 Python 3.11+ 和 Codex CLI。",
+    "longDescription": "三个技能均需手动触发。在输入框键入 $ 选择技能，可根据对话内容或指定标题重命名当前会话，查询剩余额度和本地重置时间，或预览并归档闲置会话。永久删除已归档会话需要明确请求。适用于 Windows x64，需要 Python 3.11+ 和 Codex CLI。",
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "composerIcon": "./assets/codex-toolkit-icon.png",

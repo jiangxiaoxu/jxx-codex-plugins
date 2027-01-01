@@ -1,6 +1,6 @@
 # Codex 工具箱
 
-在 JXX Codex Plugins 商城中选择 **Codex 工具箱**（`codex-toolkit`）。一次安装包含三个独立技能。在输入框中键入 `$`，可按中文名称选择，也可使用下表中的完整调用名。完整调用名能区分插件和单独安装的同名技能。
+在 JXX Codex Plugins 商城中选择 **Codex 工具箱**（`codex-toolkit`）。三个技能都需要手动调用，仅描述需求不会自动触发。在输入框中键入 `$` 后按中文名称选择技能，或直接输入下表中的完整调用名。完整调用名能区分插件和单独安装的同名技能。
 
 | 技能 | 示例 |
 | --- | --- |
@@ -8,7 +8,7 @@
 | [Codex 查询额度与重置时间](../plugins/codex-toolkit/skills/codex-check-usage-limits-and-reset-time/SKILL.md) | `$codex-toolkit:codex-check-usage-limits-and-reset-time 我的周额度还剩多少？请用本地时间告诉我何时重置。` |
 | [Codex 归档与清理会话](../plugins/codex-toolkit/skills/codex-archive-inactive-chats-and-delete-archived-threads/SKILL.md) | `$codex-toolkit:codex-archive-inactive-chats-and-delete-archived-threads 只预览超过 14 天没有新一轮活动的会话，按工作区分组。` |
 
-重命名和额度查询支持自然语言触发。归档与清理需要手动选择。预览只生成候选清单，批量归档前会让你选择保留项，并再次核对已选会话及子代理的状态。缺少实时状态时保留对应会话组。
+归档预览只生成候选清单，批量归档前会让你选择保留项，并再次核对已选会话及子代理的状态。缺少实时状态时保留对应会话组。
 
 永久删除需要单独明确提出。它会删除指定的已归档主会话及其子代理，包括尚未归档的后代。可以先要求“仅列出可删除的已归档会话和跳过原因”。
 
@@ -22,7 +22,7 @@
 
 ## 维护
 
-发布单元为整个 [codex-toolkit](../plugins/codex-toolkit/) 目录。每个技能在自己的 `agents/openai.yaml` 中定义中文显示名、列表短描述和示例。改名和查询分别通过 `rename.py` 和 `usage.py` 调用共享的 [codex_stdio.py](../plugins/codex-toolkit/scripts/codex_stdio.py)，请求结束后关闭连接。归档和删除入口在同一个技能下，共用线程分组、数据目录解析和 CLI 定位逻辑。
+发布单元为整个 [codex-toolkit](../plugins/codex-toolkit/) 目录。每个技能在自己的 `agents/openai.yaml` 中定义中文显示名、列表短描述和示例，并将 `policy.allow_implicit_invocation` 设为 `false`。改名和查询分别通过 `rename.py` 和 `usage.py` 调用共享的 [codex_stdio.py](../plugins/codex-toolkit/scripts/codex_stdio.py)，请求结束后关闭连接。归档和删除入口在同一个技能下，共用线程分组、数据目录解析和 CLI 定位逻辑。
 
 ## 验证
 

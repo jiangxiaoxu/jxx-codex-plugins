@@ -4,4 +4,4 @@ interface:
   default_prompt: "使用 $codex-toolkit:codex-rename-chat-thread-title 根据最近的对话内容重命名当前会话。"
 
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: false
