@@ -43,8 +43,10 @@ def run_mock_cli():
         check.assertEqual(message["method"], method)
         if method == "initialize":
             check.assertIn("clientInfo", message["params"])
+        elif method == "initialized":
+            check.assertIsNone(message.get("params"))
         else:
-            check.assertEqual(message.get("params"), params)
+            check.assertEqual(message["params"], params)
         if response is not None:
             reply = json.dumps({"id": message["id"], **response}, ensure_ascii=False)
             server.stdout.readline.side_effect = [
@@ -77,6 +79,15 @@ def read_title(name, thread_id=THREAD_ID):
             {"result": {"thread": {"id": thread_id, "name": name}}})
 
 
+def read_account(account):
+    return ("account/read", {"refreshToken": False},
+            {"result": {"account": account, "requiresOpenaiAuth": True}})
+
+
+def read_limits(data):
+    return ("account/rateLimits/read", None, {"result": data})
+
+
 SET_TITLE = ("thread/name/set", {"threadId": THREAD_ID, "name": TITLE}, {"result": {}})
 
 
@@ -100,7 +111,7 @@ class AppServerTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertNotIn("Traceback", result.stderr)
             self.assertIn(error, result.stderr)
-            return
+            return result.stderr
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         return json.loads(result.stdout)
@@ -128,8 +139,11 @@ class AppServerTests(unittest.TestCase):
 
     def test_usage_groups_and_missing_fields(self):
         reset = 1800000000
+        account = {
+            "type": "chatgpt", "email": "tester@example.com", "planType": "team", "workspaceName": "研发组 🧭",
+        }
         group = {
-            "limitId": "codex", "limitName": "常规额度",
+            "limitId": "codex", "limitName": "常规额度", "planType": "plus",
             "primary": {"windowDurationMins": 300, "usedPercent": 21, "resetsAt": reset},
             "secondary": {"windowDurationMins": 10080},
         }
@@ -138,8 +152,9 @@ class AppServerTests(unittest.TestCase):
             "rateLimits": group,
             "rateLimitsByLimitId": {"codex": group, "额外额度": {"primary": {"usedPercent": 101}}},
         }
-        result = self.invoke(USAGE, exchanges=[("account/rateLimits/read", None, {"result": data})])
-        self.assertEqual(result, {"ordinaryUsageAllowed": False, "windows": [
+        identity = read_account({**account, "accessToken": "mock-token", "accountId": "private-id"})
+        result = self.invoke(USAGE, exchanges=[identity, read_limits(data)])
+        self.assertEqual(result, {"account": account, "ordinaryUsageAllowed": False, "windows": [
             {"limit": "常规额度", "slot": "primary", "windowMinutes": 300, "usedPercent": 21,
              "remainingPercent": 79, "resetLocal": datetime.fromtimestamp(reset).astimezone().isoformat()},
             {"limit": "常规额度", "slot": "secondary", "windowMinutes": 10080, "usedPercent": None,
@@ -149,18 +164,52 @@ class AppServerTests(unittest.TestCase):
         ]})
 
     def test_empty_usage(self):
-        result = self.invoke(USAGE, exchanges=[("account/rateLimits/read", None, {"result": {}})])
-        self.assertEqual(result, {"ordinaryUsageAllowed": None, "windows": []})
+        result = self.invoke(USAGE, exchanges=[read_account(None), read_limits({})])
+        self.assertEqual(result, {
+            "account": {"type": None, "email": None, "planType": None, "workspaceName": None},
+            "ordinaryUsageAllowed": None, "windows": [],
+        })
 
     def test_default_limit_without_groups(self):
         data = {"rateLimits": {"primary": {"usedPercent": 0}}}
-        result = self.invoke(USAGE, exchanges=[("account/rateLimits/read", None, {"result": data})])
+        result = self.invoke(USAGE, exchanges=[read_account({"type": "apiKey"}), read_limits(data)])
+        self.assertEqual(result["account"], {
+            "type": "apiKey", "email": None, "planType": None, "workspaceName": None,
+        })
         self.assertEqual(result["windows"][0]["limit"], "codex")
         self.assertEqual(result["windows"][0]["remainingPercent"], 100)
 
+    def test_usage_falls_back_to_limit_plan(self):
+        rpc_error = ("account/read", {"refreshToken": False}, {"error": {"code": -32000, "message": "读取账号失败"}})
+        limits = read_limits({"rateLimits": {"planType": "pro", "primary": {"usedPercent": 42}}})
+        for identity, account_type in (
+            (read_account(None), None),
+            (read_account({"type": "chatgpt", "planType": "unknown"}), "chatgpt"),
+            (rpc_error, None),
+        ):
+            with self.subTest(identity=identity):
+                result = self.invoke(USAGE, exchanges=[identity, limits])
+                self.assertEqual(result["account"], {
+                    "type": account_type, "email": None, "planType": "pro", "workspaceName": None,
+                })
+                self.assertEqual(result["windows"][0]["remainingPercent"], 58)
+
+    def test_usage_plan_from_codex_group_only(self):
+        identity = read_account({"type": "chatgpt", "email": "tester@example.com", "planType": "unknown"})
+        limits = read_limits({
+            "rateLimits": {"planType": "unknown"},
+            "rateLimitsByLimitId": {"other": {"planType": "pro"}, "codex": {"planType": "plus"}},
+        })
+        result = self.invoke(USAGE, exchanges=[identity, limits])
+        self.assertEqual(result["account"], {
+            "type": "chatgpt", "email": "tester@example.com", "planType": "plus", "workspaceName": None,
+        })
+
     def test_usage_rpc_error(self):
         reply = {"error": {"code": -32000, "message": "请先登录 🔑"}}
-        self.invoke(USAGE, exchanges=[("account/rateLimits/read", None, reply)], error="请先登录 🔑")
+        identity = read_account({"type": "chatgpt", "email": "tester@example.com", "planType": "plus"})
+        stderr = self.invoke(USAGE, exchanges=[identity, ("account/rateLimits/read", None, reply)], error="请先登录 🔑")
+        self.assertEqual(stderr, "Codex 用量查询失败，请先登录 🔑\n")
 
 
 if __name__ == "__main__":

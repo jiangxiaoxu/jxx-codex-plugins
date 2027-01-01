@@ -5,8 +5,10 @@
 | 技能 | 示例 |
 | --- | --- |
 | [Codex 重命名当前会话](../plugins/codex-toolkit/skills/codex-rename-chat-thread-title/SKILL.md) | `$codex-toolkit:codex-rename-chat-thread-title 根据最近讨论的任务给当前会话起个标题。` |
-| [Codex 查询额度与重置时间](../plugins/codex-toolkit/skills/codex-check-usage-limits-and-reset-time/SKILL.md) | `$codex-toolkit:codex-check-usage-limits-and-reset-time 我的周额度还剩多少？请用本地时间告诉我何时重置。` |
+| [Codex 查询额度与重置时间](../plugins/codex-toolkit/skills/codex-check-usage-limits-and-reset-time/SKILL.md) | `$codex-toolkit:codex-check-usage-limits-and-reset-time 我在用哪个账号和套餐？周额度还剩多少，按本地时间何时重置？` |
 | [Codex 归档与清理会话](../plugins/codex-toolkit/skills/codex-archive-inactive-chats-and-delete-archived-threads/SKILL.md) | `$codex-toolkit:codex-archive-inactive-chats-and-delete-archived-threads 只预览超过 14 天没有新一轮活动的会话，按工作区分组。` |
+
+额度报告先显示当前登录方式、邮箱、套餐和工作区，再列出各周期的用量和本地重置时间。脚本在同一条 App Server 连接上调用 `account/read` 和 `account/rateLimits/read`。未提供套餐时，优先采用默认额度中的套餐，其次采用 `codex` 额度组的套餐。缺少账号信息时仍显示可用的额度数据。
 
 归档预览只生成候选清单，批量归档前会让你选择保留项，并再次核对已选会话及子代理的状态。缺少实时状态时保留对应会话组。
 

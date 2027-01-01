@@ -1,4 +1,4 @@
-"""Read current Codex account limits through a private local stdio connection."""
+"""Read the active Codex account and its usage limits over one stdio connection."""
 import asyncio
 import json
 import sys
@@ -9,14 +9,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from codex_stdio import configure_output, run
 
 
-async def read_limits(request):
-    return await request("account/rateLimits/read", None)
+async def read_usage(request):
+    try:
+        identity = await request("account/read", {"refreshToken": False})
+    except RuntimeError:
+        # Some providers can still report limits without account metadata.
+        identity = {}
+    limits = await request("account/rateLimits/read", None)
+    return report(identity.get("account") or {}, limits)
 
 
-def report(data):
+def report(account, data):
     groups = dict(data.get("rateLimitsByLimitId") or {})
-    if default := data.get("rateLimits"):
+    default = data.get("rateLimits") or {}
+    if default:
         groups.setdefault(default.get("limitId") or "codex", default)
+    plans = (account.get("planType"), default.get("planType"), (groups.get("codex") or {}).get("planType"))
+    plan = next((value for value in plans if value and value != "unknown"), None)
     windows = []
     for key, group in groups.items():
         for slot in ("primary", "secondary"):
@@ -34,14 +43,23 @@ def report(data):
                 "resetLocal": datetime.fromtimestamp(reset).astimezone().isoformat()
                               if reset is not None else None,
             })
-    return {"ordinaryUsageAllowed": data.get("ordinaryUsageAllowed"), "windows": windows}
+    return {
+        "account": {
+            "type": account.get("type"),
+            "email": account.get("email"),
+            "planType": plan,
+            "workspaceName": account.get("workspaceName"),
+        },
+        "ordinaryUsageAllowed": data.get("ordinaryUsageAllowed"),
+        "windows": windows,
+    }
 
 
 if __name__ == "__main__":
     configure_output()
     try:
-        data = asyncio.run(run("codex_usage", read_limits))
-        print(json.dumps(report(data), ensure_ascii=False, indent=2))
+        data = asyncio.run(run("codex_usage", read_usage))
+        print(json.dumps(data, ensure_ascii=False, indent=2))
     except asyncio.TimeoutError:
         sys.exit("查询本机 Codex App Server 超时（30 秒）")
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:

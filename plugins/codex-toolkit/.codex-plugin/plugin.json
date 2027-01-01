@@ -1,14 +1,14 @@
 {
   "name": "codex-toolkit",
-  "version": "0.1.1",
-  "description": "在 Codex 中重命名当前会话、查询账号额度与重置时间，或按需归档和清理会话。",
+  "version": "0.1.2",
+  "description": "在 Codex 中重命名当前会话、查看账号信息、额度与重置时间，或按需归档和清理会话。",
   "author": { "name": "jiangxiaoxu" },
   "skills": "./skills/",
   "keywords": ["会话", "重命名", "用量", "额度", "归档", "清理", "threads", "usage", "archive"],
   "interface": {
     "displayName": "Codex 工具箱",
     "shortDescription": "重命名会话、查询额度、归档与清理会话",
-    "longDescription": "三个技能均需手动触发。在输入框键入 $ 选择技能，可根据对话内容或指定标题重命名当前会话，查询剩余额度和本地重置时间，或预览并归档闲置会话。永久删除已归档会话需要明确请求。适用于 Windows x64，需要 Python 3.11+ 和 Codex CLI。",
+    "longDescription": "三个技能均需手动触发。在输入框键入 $ 选择技能，可根据对话内容或指定标题重命名当前会话，查询账号、套餐、工作区、剩余额度和本地重置时间，或预览并归档闲置会话。永久删除已归档会话需要明确请求。适用于 Windows x64，需要 Python 3.11+ 和 Codex CLI。",
     "developerName": "jiangxiaoxu",
     "category": "Productivity",
     "composerIcon": "./assets/codex-toolkit-icon.png",
@@ -16,7 +16,7 @@
     "capabilities": ["Read", "Write"],
     "defaultPrompt": [
       "根据最近的对话重命名当前会话。使用 $codex-toolkit:codex-rename-chat-thread-title",
-      "查询我的 Codex 剩余额度和重置时间。使用 $codex-toolkit:codex-check-usage-limits-and-reset-time",
+      "查看当前 Codex 账号、套餐、剩余额度和重置时间。使用 $codex-toolkit:codex-check-usage-limits-and-reset-time",
       "只预览闲置超过 14 天的会话，不归档或删除。使用 $codex-toolkit:codex-archive-inactive-chats-and-delete-archived-threads"
     ]
   }
