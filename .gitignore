@@ -3,7 +3,6 @@ dist/
 
 downloads/
 tmp/
-/task-memory/
 *.log
 
 # Python caches

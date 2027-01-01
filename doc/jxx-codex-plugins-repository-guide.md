@@ -6,9 +6,6 @@ This repository is a local Codex plugin marketplace. It has no root-level packag
 
 | Plugin | Primary source | Primary validation |
 | --- | --- | --- |
-| `task-memory` | `plugins/task-memory/skills/`, `src/`, and `scripts/commands/` | Run the plugin test suite and packed-artifact check. |
-| `context-window-rollover-reminder` | `plugins/context-window-rollover-reminder/hooks/`, `skills/`, `scripts/`, and `tests/` | Run Python unittest discovery, the audit skill validator, and the plugin manifest validator. |
-| `subagent-reasoning-cap` | `plugins/subagent-reasoning-cap/src/` and `hooks/` | Build the Windows x64 Native AOT executable, verify hook stdin/stdout, and validate the plugin manifest. |
 | `thread-memory` | `plugins/thread-memory/src/`, `cli/`, `hooks/`, `imaging/`, `panel/`, and `skills/thread-memory/` | Package the Windows x64 Native AOT binaries, run the C# verification scripts, and validate the skill and plugin manifest. |
 | `thread-tree` | `plugins/thread-tree/src/`, `panel/`, `.mcp.json`, and `tests/` | Publish the Windows x64 Native AOT executable, run the isolated snapshot and browser tests and validate the manifest. |
 | `thread-error-recovery` | `plugins/thread-error-recovery/src/`, `panel/`, `.mcp.json`, and `tests/` | Publish the Windows x64 Native AOT executable, run the isolated integration tests and validate the manifest. |
@@ -26,7 +23,6 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Codex Desktop MCP App views, entrypoints, or icons | [Codex MCP Apps](codex-mcp-apps.md) and the owning plugin's maintenance documentation. |
 | MCP connection sharing, startup work or increasing process counts | [Shared stdio connections](codex-mcp-apps.md#share-local-stdio-connections) and [Windows process diagnostics](codex-mcp-apps.md#diagnose-process-growth-on-windows). |
 | Windows plugin updates and directory locks | [Working directories and the live directory move check](codex-mcp-apps.md#keep-plugin-directories-movable-on-windows) for MCP hosts and background listeners. |
-| `task-memory` behavior | Plugin package scripts, shared CLI source, command entrypoints, and tests. |
 | Thread error statistics and main thread recovery | [Thread Error Recovery](thread-error-recovery.md) uses `src/Panel.cs` and `panel/` for Desktop, `src/Statistics*.cs` for SQLite counts and import, `src/History*.cs` for manual history scans, `src/ThreadLabels.cs` for name and path lookup, `src/Service*.cs` for the listener lifecycle, and `src/Watcher*.cs` for app-server communication, turn checks and state. |
 | Thread note edits and fork copies | Native note commands in `plugins/thread-memory/cli/` use `src/ThreadMemory.cs` and `src/TopicNotes.cs`, shared with the panel. |
 | Thread Memory context usage reports | `plugins/thread-memory/hooks/hooks.json`, `cli/UsageHook.cs`, `cli/HistoryTokens.cs`, and `tests/verify-hook.cs`. |
@@ -37,10 +33,6 @@ For every plugin, keep the plugin directory, `.codex-plugin/plugin.json`, market
 | Unarchived thread trees, Board and activity timeline | [Thread Tree](thread-tree.md) uses `src/ThreadIndex.cs` for spawn relationships, `src/Board.cs` for local messages, `src/Activity*.cs` and `src/Notifications.cs` for recorded events, and `src/Panel.cs` and `src/Snapshots.cs` for the MCP App and snapshot delivery. In `panel/`, `app.js` connects the tree, `board.js` and `timeline.js`. `relations.js` builds message details from the loaded histories. |
 
 ## Validation Routing
-
-For context rollover hook behavior, configuration, and maintenance, see [Context Window Rollover Reminder](context-window-rollover-reminder.md).
-
-For the reasoning cap hook, see [Subagent Reasoning Cap](subagent-reasoning-cap.md).
 
 For thread notes, context usage reports, and local rollout queries, see [Thread Memory](thread-memory.md).
 
@@ -65,25 +57,6 @@ Get-ChildItem -Directory plugins/codex-toolkit/skills | ForEach-Object {
     python -X utf8 -B $skillValidator $_.FullName
 }
 python -X utf8 -B $pluginValidator plugins/codex-toolkit
-```
-
-### `context-window-rollover-reminder`
-
-From the repository root on Windows:
-
-```text
-python -m unittest discover -s plugins/context-window-rollover-reminder/tests -p "test_*.py"
-python <skill-creator>/scripts/quick_validate.py plugins/context-window-rollover-reminder/skills/context-window-rollover-audit
-python <plugin-creator>/scripts/validate_plugin.py plugins/context-window-rollover-reminder
-```
-
-### `task-memory`
-
-From `plugins/task-memory`:
-
-```text
-npm test
-npm pack --dry-run --json
 ```
 
 ### `thread-tree`
